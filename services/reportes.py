@@ -622,6 +622,7 @@ def generar_informe_pdf(
         GeoLabError: si ReportLab no puede construir el documento.
     """
     figuras = figuras or {}
+    normal, negrita = _registrar_fuentes()
     estilos = _estilos()
     hash_doc = _payload_hash(metadatos, resultados)
     ahora = datetime.now().astimezone()
@@ -646,11 +647,9 @@ def generar_informe_pdf(
             canvas.setStrokeColor(GRIS_CLARO)
             canvas.setLineWidth(0.4)
             canvas.line(1.8 * cm, 1.35 * cm, A4[0] - 1.8 * cm, 1.35 * cm)
-            canvas.setFont("Helvetica", 7)
+            canvas.setFont(normal, 7)
             canvas.setFillColor(GRIS)
-            canvas.drawString(
-                1.8 * cm, 1.0 * cm, f"GeoLab Suite · Informe {identificador} · Hash {hash_doc[:16]}"
-            )
+            canvas.drawString(1.8 * cm, 1.0 * cm, f"GeoLab Suite | Informe {identificador}")
             canvas.drawRightString(A4[0] - 1.8 * cm, 1.0 * cm, f"Página {documento.page}")
             canvas.restoreState()
 

@@ -10,7 +10,7 @@ from core.atterberg import (
     calcular_limite_liquido,
     calcular_limite_plastico,
 )
-from services.graficas import grafica_limite_liquido, grafica_plasticidad
+from services.graficas import grafica_carta_plasticidad, grafica_limite_liquido
 from ui import componentes as c
 from ui.pages import _comun as common
 from ui.state import guardar_resultado, resultado_vigente
@@ -19,7 +19,7 @@ from utils.excepciones import GeoLabError
 
 @st.cache_data(show_spinner=False, max_entries=32)
 def _figura_plasticidad(ll: float, ip: float) -> bytes:
-    return grafica_plasticidad(ll, ip)
+    return grafica_carta_plasticidad(ll, ip)
 
 
 def render() -> None:

@@ -58,7 +58,7 @@ def error_calculo(exc: Exception) -> None:
         st.error("No fue posible completar el cálculo. Verifique los datos e intente de nuevo.")
 
 
-def tabla(df: pd.DataFrame, *, altura: int | None = None) -> None:
+def tabla(df: pd.DataFrame, *, altura: int | str = "content") -> None:
     st.dataframe(df, width="stretch", hide_index=True, height=altura)
 
 

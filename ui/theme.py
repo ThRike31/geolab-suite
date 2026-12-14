@@ -12,12 +12,6 @@ CSS = """
 :root {
   --gl-navy: #0f172a;
   --gl-blue: #1d4ed8;
-  --gl-slate: #475569;
-  --gl-line: #e2e8f0;
-  --gl-bg: #f8fafc;
-}
-html, body, [data-testid="stAppViewContainer"] {
-  background: var(--gl-bg);
 }
 .geolab-banner {
   background: linear-gradient(120deg, #0f172a 0%, #1e3a5f 100%);
@@ -48,16 +42,14 @@ html, body, [data-testid="stAppViewContainer"] {
   margin-bottom: 0.25rem;
 }
 .geolab-note {
-  color: var(--gl-slate);
   font-size: 0.83rem;
+  opacity: 0.85;
 }
 .geolab-pill {
   display: inline-block;
-  border: 1px solid var(--gl-line);
+  border: 1px solid rgba(128,128,128,0.35);
   border-radius: 999px;
   padding: 0.2rem 0.65rem;
-  color: var(--gl-slate);
-  background: #ffffff;
   font-size: 0.78rem;
   margin: 0 0.25rem 0.25rem 0;
 }

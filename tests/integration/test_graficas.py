@@ -10,6 +10,7 @@ import matplotlib.pyplot as plt
 import pytest
 
 from services.graficas import (
+    grafica_carta_plasticidad,
     grafica_cbr,
     grafica_compresion,
     grafica_consolidacion,
@@ -17,7 +18,6 @@ from services.graficas import (
     grafica_densidad_campo,
     grafica_granulometria,
     grafica_limite_liquido,
-    grafica_plasticidad,
     grafica_proctor,
 )
 from tests.integration.test_informe_pdf import _resultados_completos
@@ -50,7 +50,7 @@ def test_limite_liquido(resultados) -> None:
 
 
 def test_plasticidad() -> None:
-    _comprobar(grafica_plasticidad(43.4, 20.8))
+    _comprobar(grafica_carta_plasticidad(43.4, 20.8))
 
 
 def test_proctor(resultados) -> None:

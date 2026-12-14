@@ -30,7 +30,7 @@ def editor(
     demo_df: pd.DataFrame,
     *,
     num_rows: str = "dynamic",
-    altura: int | None = None,
+    altura: int | str | None = None,
     invalidar_claves: tuple[str, ...] | None = None,
     vacio_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
@@ -51,7 +51,7 @@ def editor(
         key=clave_widget(nombre),
         num_rows=num_rows,
         width="stretch",
-        height=altura if altura is not None else "auto",
+        height=altura if altura is not None else "content",
         hide_index=True,
         on_change=_callback_invalidar(invalidar_claves) if invalidar_claves else None,
     )

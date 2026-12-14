@@ -34,12 +34,17 @@ def main() -> None:
     with st.sidebar:
         st.markdown("### Navegación")
         st.caption("GeoLab Suite · v3.0")
-        st.toggle(
+
+        actual_demo = bool(st.session_state.get("modo_demo", False))
+        nuevo_modo = st.toggle(
             "Modo demostración",
-            key="modo_demo",
-            on_change=cambiar_modo,
+            value=actual_demo,
             help="Al cambiar de modo se reinicia la sesión para no mezclar datos ficticios con datos reales.",
         )
+        if nuevo_modo != actual_demo:
+            st.session_state["modo_demo"] = nuevo_modo
+            cambiar_modo()
+            st.rerun()
         pagina = st.radio(
             "Ensayo o sección",
             list(PAGINAS),
