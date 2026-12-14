@@ -14,6 +14,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
+from matplotlib.ticker import LogLocator, NullFormatter  # noqa: E402
 
 from core.compresion import ResultadoCompresion  # noqa: E402
 from core.consolidacion import ResultadoConsolidacion  # noqa: E402
@@ -73,6 +74,18 @@ def _configurar(ax, titulo: str, xlabel: str, ylabel: str) -> None:
         ax.spines[spine].set_visible(False)
 
 
+def _limpiar_ticks_log_x(ax) -> None:
+    """Evita que las etiquetas de ticks menores del eje log se superpongan.
+
+    Deja solo las décadas (10^n) como marcas etiquetadas, con fuente pequeña, y
+    oculta las etiquetas de submúltiplos (2x10^n, 3x10^n, ...).
+    """
+    ax.xaxis.set_major_locator(LogLocator(base=10))
+    ax.xaxis.set_minor_formatter(NullFormatter())
+    ax.tick_params(axis="x", which="major", labelsize=7.5)
+    ax.tick_params(axis="x", which="minor", labelsize=0)
+
+
 def grafica_granulometria(resultado: ResultadoGranulometria) -> bytes:
     """Curva granulométrica semilogarítmica."""
     puntos = [(p.abertura_mm, p.pct_pasa) for p in resultado.puntos if p.pct_pasa is not None]
@@ -112,6 +125,7 @@ def grafica_granulometria(resultado: ResultadoGranulometria) -> bytes:
             bbox={"boxstyle": "round,pad=0.35", "fc": "white", "ec": "#cbd5e1", "alpha": 0.95},
         )
     ax.legend(fontsize=8, loc="upper right")
+    _limpiar_ticks_log_x(ax)
     return _a_png(fig)
 
 
@@ -137,6 +151,7 @@ def grafica_limite_liquido(
     ax.axhline(limite_liquido, color=GRIS, ls="--", lw=0.8, alpha=0.4)
     _configurar(ax, "Curva de fluidez - Límite líquido", "Número de golpes, N (escala log)", "Contenido de humedad w (%)")
     ax.legend(fontsize=8, loc="best", framealpha=0.95)
+    _limpiar_ticks_log_x(ax)
     return _a_png(fig)
 
 
@@ -162,7 +177,7 @@ def grafica_proctor(resultado: ResultadoProctor) -> bytes:
     humedades = np.array([p[0] for p in puntos], dtype=float)
     densidades = np.array([p[1] for p in puntos], dtype=float)
 
-    fig, ax = plt.subplots(figsize=(6.8, 4.4))
+    fig, ax = plt.subplots(figsize=(7.8, 4.8))
     ax.plot(humedades, densidades, "o", color=AZUL, ms=7, label="Puntos medidos")
 
     w_min, w_max = humedades.min() - 1.0, humedades.max() + 3.0
@@ -186,18 +201,20 @@ def grafica_proctor(resultado: ResultadoProctor) -> bytes:
             [resultado.mdd_g_cm3],
             "*",
             color=NARANJA,
-            ms=14,
-            label=f"MDD={resultado.mdd_g_cm3:.3f} g/cm³, OMC={resultado.omc_pct:.1f} %",
+            ms=13,
+            label=f"MDD={resultado.mdd_g_cm3:.3f} g/cm³\nOMC={resultado.omc_pct:.1f} %",
         )
 
     gz = resultado.gravedad_especifica / (1 + (wf / 100) * resultado.gravedad_especifica)
     mascara = gz >= densidades.min() - 0.08
     if mascara.any():
-        ax.plot(wf[mascara], gz[mascara], "--", color=GRIS, lw=1.0, label=f"Saturación 100% (Gs={resultado.gravedad_especifica:.2f})")
+        ax.plot(wf[mascara], gz[mascara], "--", color=GRIS, lw=1.0, label=f"Saturación 100%\n(Gs={resultado.gravedad_especifica:.2f})")
 
     _configurar(ax, "Curva de compactación Proctor", "Humedad de moldeo (%)", "Densidad seca (g/cm³)")
-    ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(1.01, 1.0), borderaxespad=0.0, framealpha=0.95)
-    fig.subplots_adjust(right=0.72)
+    ax.legend(fontsize=6.8, loc="upper left", bbox_to_anchor=(1.01, 1.0), borderaxespad=0.0, framealpha=0.95)
+    ax.tick_params(axis="x", labelsize=7.5)
+    ax.tick_params(axis="y", labelsize=7.5)
+    fig.subplots_adjust(right=0.70)
     return _a_png(fig)
 
 
@@ -318,6 +335,7 @@ def grafica_consolidacion(resultado: ResultadoConsolidacion) -> bytes:
     )
     ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(1.01, 1.0), borderaxespad=0.0, framealpha=0.95)
     fig.subplots_adjust(right=0.78)
+    _limpiar_ticks_log_x(ax)
     return _a_png(fig)
 
 
