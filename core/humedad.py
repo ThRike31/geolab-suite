@@ -117,7 +117,7 @@ def calcular_humedad(
         rango_relativo = (max(humedades) - min(humedades)) / max(humedades) * 100
         if rango_relativo > 20:
             advertencias.append(
-                "La dispersión entre especímenes supera el 20 %; verifique la homogeneidad "
+                "Control interno de dispersión: el rango relativo supera el 20 % del máximo. Verifique la homogeneidad "
                 "de la muestra y el manejo de las cápsulas."
             )
 

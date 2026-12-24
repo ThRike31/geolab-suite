@@ -22,10 +22,14 @@ Cuando faltan datos indispensables, el resultado se marca como
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 from utils.excepciones import ValidacionError
 from utils.validaciones import (
+    validar_no_negativo,
     validar_porcentaje,
+    validar_positivo,
+    validar_rango,
     validar_suma_porcentajes,
 )
 
@@ -97,19 +101,34 @@ _DESC_AASHTO: dict[str, str] = {
 def _simbolo_fino(ll: float | None, ip: float | None, es_np: bool) -> str | None:
     """Devuelve el símbolo SUCS de la fracción fina, o ``None`` si falta dato."""
     if es_np:
-        return "ML"
+        if ll is None:
+            return None
+        return "ML" if ll < 50 else "MH"
     if ll is None or ip is None:
         return None
-    linea_a = 0.73 * (ll - 20.0)
+    # La igualdad con la línea A pertenece a la zona superior.
+    sobre_linea_a = Decimal(str(ip)) >= Decimal("0.73") * (Decimal(str(ll)) - 20)
     if ll < 50.0:
         if ip < 4.0:
             return "ML"
-        if 4.0 <= ip <= 7.0 and ip >= linea_a:
+        if 4.0 <= ip <= 7.0 and sobre_linea_a:
             return "CL-ML"
-        if ip > 7.0 and ip >= linea_a:
+        if ip > 7.0 and sobre_linea_a:
             return "CL"
         return "ML"
-    return "CH" if ip >= linea_a else "MH"
+    return "CH" if sobre_linea_a else "MH"
+
+
+def _validar_plasticidad(
+    ll: float | None, ip: float | None, es_np: bool
+) -> tuple[float | None, float | None]:
+    ll = validar_no_negativo(ll, "LL") if ll is not None else None
+    ip = validar_no_negativo(ip, "IP") if ip is not None else None
+    if ll is not None and ip is not None and ip > ll:
+        raise ValidacionError("El IP no puede superar al límite líquido.")
+    if es_np and ip not in (None, 0.0):
+        raise ValidacionError("La condición NP es incompatible con un IP positivo.")
+    return ll, ip
 
 
 def clasificar_sucs(
@@ -139,6 +158,19 @@ def clasificar_sucs(
     Returns:
         ResultadoSUCS con ``determinado=False`` si faltan datos.
     """
+    ll, ip = _validar_plasticidad(ll, ip, es_np)
+    cu = validar_rango(cu, "Cu", minimo=1.0) if cu is not None else None
+    cc = validar_positivo(cc, "Cc") if cc is not None else None
+    faltantes = [
+        nombre
+        for nombre, valor in zip(
+            ("% grava", "% arena", "% finos"), (grava_pct, arena_pct, finos_pct), strict=True
+        )
+        if valor is None
+    ]
+    if faltantes:
+        motivo = "Faltan datos para SUCS: " + ", ".join(faltantes) + "."
+        return ResultadoSUCS("Indeterminada", motivo, False, motivo=motivo)
     validar_suma_porcentajes(
         (grava_pct, arena_pct, finos_pct),
         ("% grava", "% arena", "% finos"),
@@ -158,8 +190,9 @@ def clasificar_sucs(
         simbolo = _simbolo_fino(ll, ip, es_np)
         if simbolo is None:
             motivo = (
-                "Suelo fino: se requieren el límite líquido y el índice de plasticidad "
-                "para ubicar la muestra en la carta de plasticidad."
+                "Suelo fino: falta LL para distinguir ML de MH en una muestra NP."
+                if es_np
+                else "Suelo fino: se requieren LL e IP para ubicar la muestra en la carta de plasticidad."
             )
             return ResultadoSUCS("Indeterminada", motivo, False, grupo="fino", motivo=motivo)
         return ResultadoSUCS(
@@ -177,7 +210,9 @@ def clasificar_sucs(
     if cu is not None and cc is not None:
         bien_graduada = cu >= cu_min and 1.0 <= cc <= 3.0
 
-    fino = _simbolo_fino(ll, ip, es_np)
+    # En un suelo grueso importa el carácter limoso de los finos NP,
+    # independientemente de la subclase ML o MH.
+    fino = "ML" if es_np else _simbolo_fino(ll, ip, es_np)
 
     if f < 5.0:
         if bien_graduada is None:
@@ -217,8 +252,8 @@ def clasificar_sucs(
 
     sufijo_gradacion = "W" if bien_graduada else "P"
     if fino == "CL-ML":
-        simbolo = f"{prefijo}{sufijo_gradacion}-{prefijo}C-{prefijo}M"
-        descripcion = f"{base} con finos limo-arcillosos y clasificación dual"
+        simbolo = f"{prefijo}{sufijo_gradacion}-{prefijo}C"
+        descripcion = f"{_DESC_SUCS[prefijo + sufijo_gradacion].capitalize()} con finos limo-arcillosos (CL-ML)"
     elif fino in {"CL", "CH"}:
         simbolo = f"{prefijo}{sufijo_gradacion}-{prefijo}C"
         descripcion = f"{base} arcillosa con clasificación dual"
@@ -230,22 +265,19 @@ def clasificar_sucs(
 
 def _indice_grupo(
     simbolo: str,
-    p200: float,
-    ll: float | None,
-    ip: float | None,
+    p200: int,
+    ll: int | None,
+    ip: int | None,
 ) -> int:
     """Calcula el índice de grupo (IG) de AASHTO M 145."""
-    if simbolo in {"A-1-a", "A-1-b", "A-2-4", "A-2-5", "A-3"}:
+    if ll is None or ip is None or simbolo in {"A-1-a", "A-1-b", "A-2-4", "A-2-5", "A-3"}:
         return 0
-    if ip is None:
-        return 0
-    if simbolo in {"A-2-6", "A-2-7"}:
-        gi = 0.01 * max(0.0, p200 - 15.0) * max(0.0, ip - 10.0)
-    else:
-        ll_val = ll if ll is not None else 0.0
-        gi = max(0.0, p200 - 35.0) * (0.2 + 0.005 * max(0.0, ll_val - 40.0))
-        gi += 0.01 * max(0.0, p200 - 15.0) * max(0.0, ip - 10.0)
-    return int(round(max(0.0, gi)))
+    # Los términos conservan su signo. Calcular primero en milésimas
+    # mantiene exactos los empates del índice con entradas enteras.
+    milesimas = 10 * (p200 - 15) * (ip - 10)
+    if simbolo not in {"A-2-6", "A-2-7"}:
+        milesimas += (p200 - 35) * (200 + 5 * (ll - 40))
+    return round(max(0, milesimas) / 1000)
 
 
 def clasificar_aashto(
@@ -262,53 +294,71 @@ def clasificar_aashto(
     ``p200``, ``p40`` y ``p10`` son los porcentajes que pasan los tamices
     N° 200, N° 40 y N° 10, respectivamente.
     """
-    f200 = validar_porcentaje(p200, "% pasa N° 200")
-    f40 = validar_porcentaje(p40, "% pasa N° 40")
-    f10 = validar_porcentaje(p10, "% pasa N° 10")
-
-    if f10 + 1e-9 < f40 or f40 + 1e-9 < f200:
-        raise ValidacionError("Los porcentajes que pasan deben cumplir %N°10 ≥ %N°40 ≥ %N°200.")
-
-    pi = 0.0 if es_np else ip
-    if es_np:
-        pi = 0.0
+    ll, ip = _validar_plasticidad(ll, ip, es_np)
 
     def indeterminado(motivo: str) -> ResultadoAASHTO:
         return ResultadoAASHTO("Indeterminada", motivo, None, False, motivo=motivo)
+
+    faltantes = [
+        nombre
+        for nombre, valor in zip(
+            ("% pasa N° 200", "% pasa N° 40", "% pasa N° 10"), (p200, p40, p10), strict=True
+        )
+        if valor is None
+    ]
+    if faltantes:
+        return indeterminado("Faltan datos para AASHTO: " + ", ".join(faltantes) + ".")
+
+    pasa200 = validar_porcentaje(p200, "% pasa N° 200")
+    pasa40 = validar_porcentaje(p40, "% pasa N° 40")
+    pasa10 = validar_porcentaje(p10, "% pasa N° 10")
+
+    if pasa10 + 1e-9 < pasa40 or pasa40 + 1e-9 < pasa200:
+        raise ValidacionError("Los porcentajes que pasan deben cumplir %N°10 ≥ %N°40 ≥ %N°200.")
+
+    # M 145-91 (2021), §3.2 y §6.1. El empate al par se documenta como
+    # decisión de implementación, pues esas cláusulas no lo especifican.
+    f200, f40, f10 = round(pasa200), round(pasa40), round(pasa10)
+    limite = round(ll) if ll is not None else None
+    pi = 0 if es_np else round(ip) if ip is not None else None
 
     if f200 <= 35.0:
         if pi is not None and f200 <= 15.0 and f40 <= 30.0 and f10 <= 50.0 and pi <= 6.0:
             simbolo = "A-1-a"
         elif pi is not None and f200 <= 25.0 and f40 <= 50.0 and pi <= 6.0:
             simbolo = "A-1-b"
-        elif f200 <= 10.0 and f40 >= 51.0 and (es_np or pi == 0.0):
+        elif f200 <= 10 and f40 >= 51 and (es_np or ip == 0):
+            if not es_np:
+                return indeterminado(
+                    "Para evaluar A-3 se requiere registrar la condición no plástica (NP)."
+                )
             simbolo = "A-3"
         else:
-            if ll is None or pi is None:
+            if limite is None or pi is None:
                 return indeterminado(
                     "Grupo A-2: se requieren LL e IP para determinar la subdivisión."
                 )
-            if ll <= 40.0 and pi <= 10.0:
+            if limite <= 40 and pi <= 10:
                 simbolo = "A-2-4"
-            elif ll > 40.0 and pi <= 10.0:
+            elif limite > 40 and pi <= 10:
                 simbolo = "A-2-5"
-            elif ll <= 40.0 and pi > 10.0:
+            elif limite <= 40 and pi > 10:
                 simbolo = "A-2-6"
             else:
                 simbolo = "A-2-7"
     else:
-        if ll is None or pi is None:
+        if limite is None or pi is None:
             return indeterminado("Grupos A-4 a A-7: se requieren LL e IP para clasificar el suelo.")
-        if ll <= 40.0 and pi <= 10.0:
+        if limite <= 40 and pi <= 10:
             simbolo = "A-4"
-        elif ll > 40.0 and pi <= 10.0:
+        elif limite > 40 and pi <= 10:
             simbolo = "A-5"
-        elif ll <= 40.0 and pi > 10.0:
+        elif limite <= 40 and pi > 10:
             simbolo = "A-6"
-        elif pi <= ll - 30.0:
+        elif pi <= limite - 30:
             simbolo = "A-7-5"
         else:
             simbolo = "A-7-6"
 
-    gi = _indice_grupo(simbolo, f200, ll, pi)
+    gi = _indice_grupo(simbolo, f200, limite, pi)
     return ResultadoAASHTO(simbolo, _DESC_AASHTO[simbolo], gi, True)

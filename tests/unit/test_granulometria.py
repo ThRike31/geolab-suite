@@ -152,3 +152,35 @@ def test_falta_tamiz_de_referencia_genera_advertencia() -> None:
 def test_valor_no_numerico() -> None:
     with pytest.raises(ValidacionError, match="no es un número"):
         calcular_granulometria(1000.0, [("A", "x", 10.0)])
+
+
+def test_fondo_medido_cierra_balance_y_tamiz_interpolado_conserva_origen() -> None:
+    r = calcular_granulometria(
+        1000, [("N° 4", 4.75, 150), ("N° 200", 0.075, 600)], masa_fondo_g=250
+    )
+    assert r.balance_cerrado
+    assert r.finos_pct == pytest.approx(25)
+    assert r.origen_pasante(0.075) == "Tamiz registrado"
+    assert r.origen_pasante(0.425) == "Interpolado"
+    assert r.origen_pasante(0.040) == "No determinable"
+
+
+@pytest.mark.parametrize(("fondo", "diferencia"), [(200, 50), (255, -5), (249.9, 0.1)])
+def test_balance_abierto_distingue_fondo_de_perdida_o_exceso(fondo, diferencia) -> None:
+    r = calcular_granulometria(
+        1000, [("N° 4", 4.75, 150), ("N° 200", 0.075, 600)], masa_fondo_g=fondo
+    )
+    assert r.fondo_medido
+    assert not r.balance_cerrado
+    assert r.diferencia_masa_g == pytest.approx(diferencia)
+    assert r.pasa_n200 == pytest.approx(fondo / 10)
+    assert any("Balance abierto" in aviso for aviso in r.advertencias)
+
+
+def test_fondo_no_pesado_y_retenido_en_blanco_no_son_cero() -> None:
+    provisional = calcular_granulometria(100, [("N° 200", 0.075, 100)])
+    verificado = calcular_granulometria(100, [("N° 200", 0.075, 100)], masa_fondo_g=0)
+    assert not provisional.balance_cerrado
+    assert verificado.balance_cerrado
+    with pytest.raises(ValidacionError, match="falta la masa retenida"):
+        calcular_granulometria(100, [("N° 200", 0.075, None)], masa_fondo_g=0)

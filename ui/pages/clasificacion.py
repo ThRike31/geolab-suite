@@ -1,264 +1,316 @@
-"""Página de clasificación SUCS y AASHTO."""
+"""Clasificación SUCS y AASHTO con procedencia de las entradas."""
 
 from __future__ import annotations
 
+import pandas as pd
 import streamlit as st
 
-from core.atterberg import calcular_indice_plasticidad
-from core.clasificacion import clasificar_aashto, clasificar_sucs
+from core.atterberg import ResultadoNoPlastico, limites_para_reporte
+from core.clasificacion import ResultadoAASHTO, ResultadoSUCS, clasificar_aashto, clasificar_sucs
 from core.granulometria import ResultadoGranulometria
 from ui import componentes as c
 from ui.pages import _comun as common
-from ui.state import (
-    clave_widget,
-    firma_datos,
-    guardar_resultado,
-    invalidar,
-    resultado_actual,
-    resultado_vigente,
-)
-from utils.excepciones import GeoLabError
+from ui.state import firma_datos, guardar_resultado, invalidar, resultado_actual, resultado_vigente
+from utils.excepciones import GeoLabError, ValidacionError
+from utils.formato import decimal_visible
+
+PASANTES = {
+    "p4": ("Pasa N° 4 (%)", 4.75),
+    "p10": ("Pasa N° 10 (%)", 2.0),
+    "p40": ("Pasa N° 40 (%)", 0.425),
+    "p200": ("Pasa N° 200 (%)", 0.075),
+}
+PARAMETROS = {"cu": "Cu", "cc": "Cc", "ll": "LL (%)", "ip": "IP (%)"}
+FRACCIONES = {"grava": "Grava (%)", "arena": "Arena (%)", "finos": "Finos (%)"}
 
 
-def _valores_previos():
-    """Valores sugeridos a partir de ensayos vigentes o de demostración."""
-    gran = resultado_actual("granulometria")
-    ll_res = resultado_actual("limite_liquido")
-    lp_res = resultado_actual("limite_plastico")
-    demo = common.demo.clasificacion()
-    modo_demo = bool(st.session_state.get("modo_demo", False))
+def _mostrar_bloqueo_balance(gran: ResultadoGranulometria) -> None:
+    detalles = ["**Clasificación bloqueada por balance de masas.**"]
+    diferencia = gran.diferencia_masa_g
+    if diferencia is None:
+        detalles.append("Falta la pesada independiente del fondo.")
+    elif diferencia != 0:
+        if gran.lavado_previo:
+            base = gran.masa_seca_post_lavado_g
+            etiqueta = "Masa seca después del lavado"
+        else:
+            base = gran.peso_total_g
+            etiqueta = "Masa seca inicial"
+        recuperada = gran.suma_retenida_g + gran.masa_pan_g
+        cantidad = (
+            f"{abs(diferencia):.4g}"
+            if abs(diferencia) < 0.005
+            else decimal_visible(abs(diferencia), 2)
+        )
+        tipo = "Faltan" if diferencia > 0 else "Sobran"
+        detalles.append(
+            f"{etiqueta}: **{decimal_visible(base, 2)} g**. "
+            f"Tamices y fondo: **{decimal_visible(recuperada, 2)} g**. "
+            f"{tipo} **{cantidad} g** en el balance de tamizado."
+        )
+    if gran.diferencia_lavado_g not in (None, 0):
+        recuperada = gran.masa_seca_post_lavado_g + gran.masa_finos_lavado_g
+        diferencia = gran.diferencia_lavado_g
+        cantidad = (
+            f"{abs(diferencia):.4g}"
+            if abs(diferencia) < 0.005
+            else decimal_visible(abs(diferencia), 2)
+        )
+        tipo = "Faltan" if diferencia > 0 else "Sobran"
+        detalles.append(
+            f"Masa seca inicial: **{decimal_visible(gran.peso_total_g, 2)} g**. "
+            f"Masa seca posterior y finos pesados: **{decimal_visible(recuperada, 2)} g**. "
+            f"{tipo} **{cantidad} g** en el balance de lavado."
+        )
+    detalles.append("Revisa las pesadas en Granulometría y vuelve a calcular.")
+    st.warning("\n\n".join(detalles))
+    st.button("Clasificar suelo", key="btn_clasificar", type="primary", disabled=True)
 
-    grava = arena = finos = cu = cc = p10 = p40 = p200 = None
-    if isinstance(gran, ResultadoGranulometria):
-        grava = gran.grava_pct
-        arena = gran.arena_pct
-        finos = gran.finos_pct
-        cu = gran.cu
-        cc = gran.cc
-        p10 = gran.pasa_n10
-        p40 = gran.pasa_n40
-        p200 = gran.pasa_n200
 
-    ll = ip = None
-    if ll_res is not None and lp_res is not None:
-        try:
-            ll = ll_res.limite_liquido_pct
-            ip = calcular_indice_plasticidad(ll, lp_res.limite_plastico_pct)
-        except GeoLabError:
-            ll = ip = None
+def _leer_ensayos(
+    gran: ResultadoGranulometria | None,
+) -> tuple[dict, dict, tuple[float, float] | None]:
+    ll = resultado_actual("limite_liquido")
+    lp = resultado_actual("limite_plastico")
+    valores = dict.fromkeys((*PASANTES, *PARAMETROS))
+    origen = dict.fromkeys(valores, "Sin resultado")
+    cotas = None
+    if gran is not None and any(
+        punto.abertura_mm >= 75.0 and punto.peso_retenido_g > 0.0 for punto in gran.puntos
+    ):
+        st.warning(
+            "La granulometría incluye material retenido en tamices de 75 mm o mayores. "
+            "Para clasificar, use los porcentajes de la fracción que pasa 75 mm."
+        )
+    elif gran is not None:
+        for clave, (_, abertura) in PASANTES.items():
+            valores[clave] = getattr(gran, f"pasa_n{clave[1:]}")
+            origen[clave] = gran.origen_pasante(abertura)
+        valores["p200"], origen["p200"], cotas = gran.corte_n200_para_clasificacion()
+        if valores["p200"] is None:
+            st.warning(origen["p200"] + ". GeoLab evita extrapolar el pasante del N° 200.")
+        elif cotas is not None:
+            st.caption(
+                "El pasante nominal N° 200 es una estimación. Se verifica la clasificación en todo el intervalo acotado por los tamices medidos."
+            )
+        for clave in ("cu", "cc"):
+            valores[clave] = getattr(gran, clave)
+            origen[clave] = "Granulometría" if valores[clave] is not None else "No determinable"
 
-    def valor(actual, defecto):
-        if actual is not None:
-            return float(actual)
-        return float(defecto) if modo_demo else 0.0
+    valores["np"] = isinstance(lp, ResultadoNoPlastico)
+    origen["np"] = "Atterberg" if valores["np"] else "Sin registro NP"
+    if ll is not None:
+        valores["ll"] = round(ll.limite_liquido_pct)
+        origen["ll"] = "Atterberg (entero)"
+        if lp is not None and not valores["np"]:
+            _, _, valores["ip"] = limites_para_reporte(
+                ll.limite_liquido_pct, lp.limite_plastico_pct
+            )
+            origen["ip"] = "LL − LP de Atterberg (enteros)"
+            if valores["ip"] is None:
+                st.warning(
+                    "LL y LP al entero no permiten un IP positivo. Revise o registre NP en Atterberg."
+                )
+    return valores, origen, cotas
 
-    return {
-        "grava": valor(grava, demo["grava"]),
-        "arena": valor(arena, demo["arena"]),
-        "finos": valor(finos, demo["finos"]),
-        "ll": valor(ll, demo["ll"]),
-        "ip": valor(ip, demo["ip"]),
-        "cu": valor(cu, demo["cu"]),
-        "cc": valor(cc, demo["cc"]),
-        "p10": valor(p10, 100.0 - demo["grava"]),
-        "p40": valor(p40, 100.0 - demo["grava"] - 10.0),
-        "p200": valor(p200, demo["finos"]),
-        "sin_ll": ll is None and not modo_demo,
-        "sin_cu": cu is None and not modo_demo,
-    }
+
+def _verificar_cotas(resultado, valores, cotas):
+    """Comprueba símbolo e IG en todas las ramas posibles del corte nominal."""
+    inferior, superior = cotas
+    ll, ip, np = valores["ll"], valores["ip"], valores["np"]
+    motivo = (
+        f"El intervalo del pasante a 0.075 mm ({inferior:.4f}–{superior:.4f} %) "
+        "permite resultados distintos. Se necesita medir el pasante nominal para resolverlo."
+    )
+    if isinstance(resultado, ResultadoAASHTO):
+        superior = min(superior, valores["p40"])
+        # M 145 opera sobre enteros. Los extremos y los enteros interiores
+        # cubren todos los valores redondeados alcanzables, incluidos empates.
+        posibles = (inferior, superior, *range(round(inferior) + 1, round(superior)))
+        for p200 in posibles:
+            caso = clasificar_aashto(p200, valores["p40"], valores["p10"], ll, ip, es_np=np)
+            if (caso.simbolo, caso.indice_grupo) != (resultado.simbolo, resultado.indice_grupo):
+                return ResultadoAASHTO("Indeterminada", motivo, None, False, motivo=motivo)
+    else:
+        p4, grava = valores["p4"], valores["grava"]
+        superior = min(superior, p4)
+        # Fronteras de SUCS, incluido el empate grava/arena. Entre fronteras
+        # la rama es constante; corregir los extremos sería perder los empates.
+        cortes = sorted(
+            {
+                inferior,
+                superior,
+                *(f for f in (5.0, 12.0, 50.0, p4 - grava) if inferior < f < superior),
+            }
+        )
+        posibles = [*cortes, *((a + b) / 2 for a, b in zip(cortes, cortes[1:], strict=False))]
+        for p200 in posibles:
+            caso = clasificar_sucs(
+                grava, p4 - p200, p200, ll, ip, cu=valores["cu"], cc=valores["cc"], es_np=np
+            )
+            if caso.simbolo != resultado.simbolo:
+                return ResultadoSUCS("Indeterminada", motivo, False, motivo=motivo)
+    return resultado
+
+
+def _leer_manual() -> tuple[dict, dict]:
+    valores = {}
+    col_tamices, col_parametros = st.columns(2)
+    with col_tamices:
+        for clave, (etiqueta, _) in PASANTES.items():
+            valores[clave] = common.campo(
+                st.number_input,
+                etiqueta,
+                f"cls_{clave}",
+                "sucs",
+                "aashto",
+                min_value=0.0,
+                max_value=100.0,
+                step=0.1,
+                format="%.2f",
+                value=None,
+            )
+    with col_parametros:
+        valores["np"] = common.campo(
+            st.checkbox,
+            "Fracción fina no plástica (NP)",
+            "cls_np",
+            "sucs",
+            "aashto",
+            value=False,
+        )
+        for clave, etiqueta in PARAMETROS.items():
+            valores[clave] = (
+                None
+                if clave == "ip" and valores["np"]
+                else common.campo(
+                    st.number_input,
+                    etiqueta,
+                    f"cls_{clave}",
+                    "sucs",
+                    "aashto",
+                    min_value=0.0,
+                    step=0.01,
+                    format="%.2f",
+                    value=None,
+                )
+            )
+    return valores, dict.fromkeys(valores, "Registro manual")
 
 
 def render() -> None:
     c.titulo_pagina(
         "Clasificación de suelos",
-        "Clasificación SUCS (ASTM D2487) y AASHTO M 145. Los datos incompletos producen un resultado indeterminado, nunca una suposición.",
+        "Aplica SUCS y AASHTO a la muestra activa. Cada sistema informa los datos que requiere.",
         "ASTM D2487 · AASHTO M 145",
     )
     c.aviso_demo()
-    common.nota_metodo(
-        "**SUCS:** la frontera de finos es 5–12 %; línea A: IP = 0.73(LL − 20); "
-        "Cu ≥ 4 para grava y ≥ 6 para arena, con 1 ≤ Cc ≤ 3 para suelos bien graduados.\n\n"
-        "**AASHTO:** se usan los porcentajes que pasan N° 10, N° 40 y N° 200, "
-        "además de LL e IP, para asignar grupo e índice de grupo.\n\n"
-        "Si cambian la granulometría o los límites de consistencia, estas clasificaciones "
-        "se invalidan automáticamente."
+    granulometria = resultado_actual("granulometria")
+    if granulometria is not None and not granulometria.balance_cerrado:
+        _mostrar_bloqueo_balance(granulometria)
+        return
+
+    manual = common.campo(
+        st.checkbox,
+        "Ingresar parámetros manualmente",
+        "cls_manual",
+        "sucs",
+        "aashto",
+        value=False,
+        help="Use valores de la fracción que pasa 75 mm en la ficha de laboratorio de la misma muestra.",
     )
-
-    previos = _valores_previos()
-    sin_ll = st.checkbox(
-        "LL e IP no determinados",
-        value=bool(previos["sin_ll"]),
-        key=clave_widget("cls_sin_ll"),
-        on_change=lambda: invalidar("sucs", "aashto"),
+    st.caption(
+        "AASHTO M 145 usa los pasantes, LL e IP al entero más cercano. En los empates se usa el entero par."
     )
-    sin_cu = st.checkbox(
-        "Cu y Cc no determinados",
-        value=bool(previos["sin_cu"]),
-        key=clave_widget("cls_sin_cu"),
-        on_change=lambda: invalidar("sucs", "aashto"),
-    )
-
-    col1, col2 = st.columns(2)
-    with col1:
-        st.subheader("Fracciones granulométricas")
-        grava = st.number_input(
-            "% grava",
-            min_value=0.0,
-            max_value=100.0,
-            value=previos["grava"],
-            key=clave_widget("cls_grava"),
-            on_change=lambda: invalidar("sucs", "aashto"),
-        )
-        arena = st.number_input(
-            "% arena",
-            min_value=0.0,
-            max_value=100.0,
-            value=previos["arena"],
-            key=clave_widget("cls_arena"),
-            on_change=lambda: invalidar("sucs", "aashto"),
-        )
-        finos = st.number_input(
-            "% finos",
-            min_value=0.0,
-            max_value=100.0,
-            value=previos["finos"],
-            key=clave_widget("cls_finos"),
-            on_change=lambda: invalidar("sucs", "aashto"),
-        )
-        if not sin_cu:
-            cu = st.number_input(
-                "Cu",
-                min_value=0.0,
-                value=previos["cu"],
-                key=clave_widget("cls_cu"),
-                on_change=lambda: invalidar("sucs", "aashto"),
-            )
-            cc = st.number_input(
-                "Cc",
-                min_value=0.0,
-                value=previos["cc"],
-                key=clave_widget("cls_cc"),
-                on_change=lambda: invalidar("sucs", "aashto"),
-            )
-        else:
-            cu = cc = None
-
-    with col2:
-        st.subheader("Plasticidad y tamices AASHTO")
-        if sin_ll:
-            ll = ip = None
-            st.info("LL e IP se tratarán como no determinados.")
-        else:
-            ll = st.number_input(
-                "LL (%)",
-                min_value=0.0,
-                max_value=200.0,
-                value=previos["ll"],
-                key=clave_widget("cls_ll"),
-                on_change=lambda: invalidar("sucs", "aashto"),
-            )
-            ip = st.number_input(
-                "IP (%)",
-                min_value=0.0,
-                max_value=150.0,
-                value=previos["ip"],
-                key=clave_widget("cls_ip"),
-                on_change=lambda: invalidar("sucs", "aashto"),
-            )
-        p10 = st.number_input(
-            "% pasa N° 10",
-            min_value=0.0,
-            max_value=100.0,
-            value=previos["p10"],
-            key=clave_widget("cls_p10"),
-            on_change=lambda: invalidar("sucs", "aashto"),
-        )
-        p40 = st.number_input(
-            "% pasa N° 40",
-            min_value=0.0,
-            max_value=100.0,
-            value=previos["p40"],
-            key=clave_widget("cls_p40"),
-            on_change=lambda: invalidar("sucs", "aashto"),
-        )
-        p200 = st.number_input(
-            "% pasa N° 200",
-            min_value=0.0,
-            max_value=100.0,
-            value=previos["p200"],
-            key=clave_widget("cls_p200"),
-            on_change=lambda: invalidar("sucs", "aashto"),
-        )
-        es_np = st.checkbox(
-            "Fracción fina no plástica (NP)",
-            value=False,
-            key=clave_widget("cls_np"),
-            on_change=lambda: invalidar("sucs", "aashto"),
-        )
-
-    firma_actual = firma_datos(
-        grava, arena, finos, ll, ip, cu, cc, p10, p40, p200, sin_ll, sin_cu, es_np
-    )
-    sucs = resultado_vigente("sucs", firma_actual)
-    aashto = resultado_vigente("aashto", firma_actual)
-
-    if st.button("Clasificar suelo", key="btn_clasificar", type="primary"):
-        try:
-            sucs = clasificar_sucs(
-                grava,
-                arena,
-                finos,
-                None if sin_ll else ll,
-                None if sin_ll else ip,
-                cu=cu,
-                cc=cc,
-                es_np=es_np,
-            )
-            aashto = clasificar_aashto(
-                p200,
-                p40,
-                p10,
-                None if sin_ll else ll,
-                None if sin_ll else ip,
-                es_np=es_np,
-            )
-            guardar_resultado("sucs", sucs, firma=firma_actual)
-            guardar_resultado("aashto", aashto, firma=firma_actual)
-            st.success("Clasificaciones calculadas y guardadas.")
-        except GeoLabError as exc:
-            c.error_calculo(exc)
-            sucs = aashto = None
-
-    st.divider()
-    if sucs is not None:
-        st.subheader("Clasificación SUCS")
-        c.metrica_fila(
-            [
-                ("Símbolo", sucs.etiqueta),
-                ("Determinado", "Sí" if sucs.determinado else "No"),
-                ("Grupo", sucs.grupo or "—"),
-            ]
-        )
-        st.markdown(f"**Descripción:** {sucs.descripcion}")
-        if sucs.motivo:
-            st.warning(sucs.motivo)
+    if manual:
+        valores, origen = _leer_manual()
+        cotas = None
     else:
-        c.estado_ensayo("sucs")
+        valores, origen, cotas = _leer_ensayos(granulometria)
+    p4, p200 = valores["p4"], valores["p200"]
+    valores.update(
+        grava=100.0 - p4 if p4 is not None else None,
+        arena=p4 - p200 if p4 is not None and p200 is not None else None,
+        finos=p200,
+    )
+    origen.update(grava="100 − Pasa N° 4", arena="Pasa N° 4 − Pasa N° 200", finos=origen["p200"])
+    etiquetas = {clave: dato[0] for clave, dato in PASANTES.items()}
+    etiquetas.update(PARAMETROS, **FRACCIONES)
+    etiquetas["np"] = "Condición no plástica"
 
-    if aashto is not None:
-        st.subheader("Clasificación AASHTO")
-        c.metrica_fila(
-            [
-                ("Grupo", aashto.etiqueta),
-                (
-                    "Índice de grupo",
-                    "—" if aashto.indice_grupo is None else str(aashto.indice_grupo),
-                ),
-                ("Determinado", "Sí" if aashto.determinado else "No"),
-            ]
-        )
-        st.markdown(f"**Descripción:** {aashto.descripcion}")
-        if aashto.motivo:
-            st.warning(aashto.motivo)
-    else:
-        c.estado_ensayo("aashto")
+    def fila(clave: str) -> list[object]:
+        valor = valores[clave]
+        if clave == "np":
+            valor = "NP" if valor else "Sin declaración NP"
+        return [etiquetas[clave], valor if valor is not None else "No determinable", origen[clave]]
+
+    filas_visibles = [fila(clave) for clave in etiquetas]
+    for lectura in filas_visibles:
+        if isinstance(lectura[1], float):
+            lectura[1] = decimal_visible(lectura[1], 2)
+    st.table(
+        pd.DataFrame(
+            filas_visibles, columns=["Parámetro de clasificación", "Valor", "Procedencia"]
+        ).astype(str),
+        hide_index=True,
+    )
+    firma = firma_datos(manual, valores, origen, cotas)
+    calcular = st.button("Clasificar suelo", key="btn_clasificar", type="primary")
+    ll, ip, es_np = valores["ll"], valores["ip"], valores["np"]
+    for clave, titulo, clasificador, args, kwargs, insumos in (
+        (
+            "sucs",
+            "SUCS",
+            clasificar_sucs,
+            (valores["grava"], valores["arena"], p200, ll, ip),
+            {"cu": valores["cu"], "cc": valores["cc"]},
+            ("p4", "p200", *FRACCIONES, "cu", "cc"),
+        ),
+        (
+            "aashto",
+            "AASHTO",
+            clasificar_aashto,
+            (p200, valores["p40"], valores["p10"], ll, ip),
+            {},
+            ("p10", "p40", "p200"),
+        ),
+    ):
+        st.subheader(titulo)
+        resultado = resultado_vigente(clave, firma)
+        if calcular:
+            try:
+                if clave == "sucs" and p4 is not None and p200 is not None and p4 < p200:
+                    raise ValidacionError(
+                        "El pasante N° 4 debe ser mayor o igual que el pasante N° 200."
+                    )
+                resultado = clasificador(*args, **kwargs, es_np=es_np)
+                comprobado = cotas is not None and resultado.determinado
+                if comprobado:
+                    resultado = _verificar_cotas(resultado, valores, cotas)
+                entradas = [
+                    ["Parámetro", "Valor", "Origen"],
+                    *[fila(k) for k in (*insumos, "ll", "ip", "np")],
+                ]
+                if comprobado:
+                    entradas.append(
+                        [
+                            "Comprobación del intervalo N° 200",
+                            "Estable" if resultado.determinado else "Indeterminada",
+                            "Se verificaron las fronteras del clasificador dentro de las cotas medidas.",
+                        ]
+                    )
+                guardar_resultado(clave, resultado, firma=firma, entradas=entradas)
+            except GeoLabError as exc:
+                invalidar(clave)
+                c.error_calculo(exc)
+                resultado = None
+        if resultado is None:
+            c.estado_ensayo(clave)
+        else:
+            st.metric("Símbolo" if clave == "sucs" else "Grupo e índice", resultado.etiqueta)
+            if resultado.determinado:
+                st.write(resultado.descripcion)
+                if cotas is not None:
+                    st.caption("Resultado estable en el intervalo del pasante a 0.075 mm.")
+            elif resultado.motivo:
+                st.warning(resultado.motivo)

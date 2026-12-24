@@ -55,7 +55,7 @@ def test_sucs_fino_sin_limites_es_indeterminado() -> None:
 
 
 def test_sucs_fino_no_plastico_es_ml() -> None:
-    r = clasificar_sucs(0, 40, 60, None, None, es_np=True)
+    r = clasificar_sucs(0, 40, 60, 30, None, es_np=True)
     assert r.simbolo == "ML"
 
 
@@ -121,7 +121,7 @@ def test_sucs_simbolo_dual_entre_5_y_12_por_ciento() -> None:
 
 def test_sucs_simbolo_dual_finos_limo_arcillosos() -> None:
     r = clasificar_sucs(60, 30, 10, 25.0, 5.0, cu=8.0, cc=2.0)
-    assert r.simbolo == "GW-GC-GM"
+    assert r.simbolo == "GW-GC"
 
 
 def test_sucs_dual_sin_datos_es_indeterminado() -> None:
@@ -184,24 +184,24 @@ def test_aashto_a_2_7() -> None:
 
 
 def test_aashto_a_4_y_su_indice_de_grupo() -> None:
-    # IG = (60−35)·0.2 = 5.
+    # IG = 25·(0.2 − 0.025) − 0.90 = 3.475.
     r = clasificar_aashto(60, 80, 100, 35.0, 8.0)
     assert r.simbolo == "A-4"
-    assert r.indice_grupo == 5
+    assert r.indice_grupo == 3
 
 
 def test_aashto_a_5_y_su_indice_de_grupo() -> None:
-    # IG = 25·(0.2 + 0.005·5) = 5.625 → 6.
+    # IG = 25·(0.2 + 0.025) − 0.90 = 4.725.
     r = clasificar_aashto(60, 80, 100, 45.0, 8.0)
     assert r.simbolo == "A-5"
-    assert r.indice_grupo == 6
+    assert r.indice_grupo == 5
 
 
 def test_aashto_a_6_y_su_indice_de_grupo() -> None:
-    # IG = 35·0.2 + 0.01·55·5 = 7 + 2.75 = 9.75 → 10.
+    # IG = 35·(0.2 − 0.025) + 0.01·55·5 = 8.875.
     r = clasificar_aashto(70, 80, 100, 35.0, 15.0)
     assert r.simbolo == "A-6"
-    assert r.indice_grupo == 10
+    assert r.indice_grupo == 9
 
 
 def test_aashto_a_7_5() -> None:
@@ -234,5 +234,26 @@ def test_aashto_orden_de_tamices_invalido() -> None:
 
 def test_aashto_etiqueta_incluye_indice() -> None:
     r = clasificar_aashto(70, 80, 100, 35.0, 15.0)
-    assert r.etiqueta == "A-6 (10)"
+    assert r.etiqueta == "A-6 (9)"
     assert "arcilloso" in r.descripcion
+
+
+def test_aashto_a_3_exige_np_explicito_con_ip_cero() -> None:
+    r = clasificar_aashto(8, 55, 90, 20, 0)
+    assert not r.determinado
+    assert "NP" in (r.motivo or "")
+
+
+def test_tamices_ausentes_devuelven_motivos_en_vez_de_ceros() -> None:
+    sucs = clasificar_sucs(None, None, 0, 20, 5)
+    aashto = clasificar_aashto(None, 50, 90, 20, 5)
+    assert not sucs.determinado and "% grava" in (sucs.motivo or "")
+    assert not aashto.determinado and "N° 200" in (aashto.motivo or "")
+
+
+@pytest.mark.parametrize(("ll", "ip"), [(-1, -2), (10, 11), (float("nan"), 0)])
+def test_clasificadores_rechazan_plasticidad_incoherente(ll, ip) -> None:
+    with pytest.raises(ValidacionError):
+        clasificar_sucs(10, 20, 70, ll, ip)
+    with pytest.raises(ValidacionError):
+        clasificar_aashto(70, 80, 90, ll, ip)

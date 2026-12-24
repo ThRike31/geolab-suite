@@ -195,10 +195,16 @@ def test_figura_valida_se_incorpora(metadatos: MetadatosInforme) -> None:
 
 
 def test_hash_documental_cambia_con_los_datos(metadatos: MetadatosInforme) -> None:
+    import re
+
     pdf_1 = generar_informe_pdf(metadatos, {"humedad": _resultados_completos()["humedad"]})
     otros = MetadatosInforme(proyecto=metadatos.proyecto, solicitante="Otro solicitante")
     pdf_2 = generar_informe_pdf(otros, {"humedad": _resultados_completos()["humedad"]})
-    assert pdf_1 != pdf_2
+    patron = r"Hash SHA-256\s+([a-f0-9]{64})"
+    texto_1, texto_2 = _texto(pdf_1), _texto(pdf_2)
+    assert re.search(patron, texto_1)[1] != re.search(patron, texto_2)[1]
+    assert "Hash SHA-256" not in PdfReader(io.BytesIO(pdf_1)).pages[0].extract_text()
+    assert "6. Trazabilidad" in texto_1 and "Versión de software 3.0" in texto_1
 
 
 def test_nombre_de_informe_es_unico_y_seguro(metadatos: MetadatosInforme) -> None:

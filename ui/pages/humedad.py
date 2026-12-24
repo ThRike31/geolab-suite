@@ -8,8 +8,9 @@ import streamlit as st
 from core.humedad import calcular_humedad
 from ui import componentes as c
 from ui.pages import _comun as common
-from ui.state import guardar_resultado, resultado_vigente
+from ui.state import guardar_resultado, invalidar, resultado_vigente
 from utils.excepciones import GeoLabError
+from utils.formato import decimal_visible
 
 
 def render() -> None:
@@ -37,6 +38,9 @@ def render() -> None:
         columnas,
         common.demo.humedad(),
         invalidar_claves=("humedad",),
+        column_config={
+            columna: st.column_config.NumberColumn(format="%.2f") for columna in columnas[1:]
+        },
     )
     datos = common.registros(df)
     firma_actual = common.firma(df)
@@ -57,9 +61,11 @@ def render() -> None:
                     for fila in datos
                 ]
                 resultado = calcular_humedad(especimenes)
-                guardar_resultado("humedad", resultado, firma=firma_actual)
+                entradas = [columnas, *[list(fila.values()) for fila in datos]]
+                guardar_resultado("humedad", resultado, firma=firma_actual, entradas=entradas)
                 st.success("Humedad calculada y guardada para esta sesión.")
         except GeoLabError as exc:
+            invalidar("humedad")
             c.error_calculo(exc)
             resultado = None
 
@@ -67,8 +73,8 @@ def render() -> None:
         c.estado_ensayo("humedad")
         c.metrica_fila(
             [
-                ("Humedad promedio", f"{resultado.promedio_pct:.2f} %"),
-                ("Desviación estándar", f"{resultado.desviacion_pct:.2f} %"),
+                ("Humedad promedio", f"{decimal_visible(resultado.promedio_pct, 2)} %"),
+                ("Desviación estándar", f"{decimal_visible(resultado.desviacion_pct, 2)} %"),
                 ("Especímenes", str(resultado.n_especimenes)),
             ]
         )
@@ -76,9 +82,9 @@ def render() -> None:
             [
                 {
                     "Espécimen": e.identificacion,
-                    "Masa de agua (g)": round(e.masa_agua_g, 3),
-                    "Masa de sólidos (g)": round(e.masa_solidos_g, 3),
-                    "Humedad (%)": round(e.humedad_pct, 2),
+                    "Masa de agua (g)": decimal_visible(e.masa_agua_g, 2),
+                    "Masa de sólidos (g)": decimal_visible(e.masa_solidos_g, 2),
+                    "Humedad (%)": decimal_visible(e.humedad_pct, 2),
                 }
                 for e in resultado.especimenes
             ]

@@ -32,7 +32,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFError, TTFont
 from reportlab.platypus import (
     HRFlowable,
-    PageBreak,
+    KeepTogether,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
@@ -41,18 +41,26 @@ from reportlab.platypus import (
 )
 from reportlab.platypus import Image as RLImage
 
-from core.atterberg import ResultadoLimiteLiquido, ResultadoLimitePlastico
+from core.atterberg import (
+    ResultadoLimiteLiquido,
+    ResultadoLimitePlastico,
+    ResultadoNoPlastico,
+    calcular_indice_plasticidad,
+    limites_para_reporte,
+)
 from core.cbr import ResultadoMoldeCBR
 from core.clasificacion import ResultadoAASHTO, ResultadoSUCS
 from core.compresion import ResultadoCompresion
 from core.consolidacion import ResultadoConsolidacion
 from core.corte_directo import ResultadoCorteDirecto
 from core.densidad_campo import ResultadoDensidadCampo
-from core.granulometria import ResultadoGranulometria
-from core.gravedad_especifica import ResultadoGravedadEspecifica
+from core.granulometria import SERIE_FORMATO_LABORATORIO, ResultadoGranulometria
+from core.gravedad_especifica import FUENTE_DENSIDAD_AGUA, ResultadoGravedadEspecifica
 from core.humedad import ResultadoHumedad
 from core.proctor import ResultadoProctor
-from utils.excepciones import GeoLabError
+from services.graficas import grafica_carta_plasticidad
+from utils.excepciones import GeoLabError, ValidacionError
+from utils.formato import decimal_visible
 
 _log = logging.getLogger(__name__)
 
@@ -118,9 +126,30 @@ ENSAYOS: tuple[DefinicionEnsayo, ...] = (
     ),
 )
 
-_ORDEN = {d.clave: d.orden for d in ENSAYOS}
-_TITULOS = {d.clave: d.titulo for d in ENSAYOS}
-_NORMAS = {d.clave: d.norma for d in ENSAYOS}
+CLAVES_ACADEMICAS = (
+    "humedad",
+    "granulometria",
+    "limite_liquido",
+    "limite_plastico",
+    "gravedad_especifica",
+    "sucs",
+    "aashto",
+)
+ENSAYOS_ACADEMICOS = tuple(
+    next(d for d in ENSAYOS if d.clave == clave) for clave in CLAVES_ACADEMICAS
+)
+
+
+def estado_resultado(resultado: object | None) -> str:
+    if resultado is None:
+        return "Pendiente / no registrado"
+    if not getattr(resultado, "determinado", True):
+        return "Indeterminado"
+    if isinstance(resultado, ResultadoGranulometria) and not resultado.balance_cerrado:
+        return "Procesado con balance pendiente"
+    if not getattr(resultado, "valido", True):
+        return "Procesado con observaciones"
+    return "Procesado"
 
 
 def _registrar_fuentes() -> tuple[str, str]:
@@ -262,8 +291,39 @@ def _fmt(valor: object, decimales: int = 3, sufijo: str = "") -> str:
     if isinstance(valor, bool):
         return "Sí" if valor else "No"
     if isinstance(valor, (int, float)):
-        return f"{valor:.{decimales}f}{sufijo}"
+        return decimal_visible(valor, decimales) + sufijo
     return str(valor)
+
+
+def _formatear_lecturas(clave: str, lecturas: list[list[object]]) -> list[list[object]]:
+    """Formatea las lecturas en la copia que va al PDF."""
+    encabezado, *registros = lecturas
+    filas = [encabezado]
+    for fila in registros:
+        celdas = []
+        for columna, valor in zip(encabezado, fila, strict=True):
+            etiqueta = str(fila[0]) if columna == "Valor" else str(columna)
+            if valor is None:
+                celda = "Sin dato"
+            elif clave == "limite_liquido" and etiqueta == "Golpes (N)":
+                celda = _fmt(valor, 0)
+            elif clave in {
+                "humedad",
+                "limite_liquido",
+                "limite_plastico",
+                "gravedad_especifica",
+            } and etiqueta.endswith((" (g)", " (%)")):
+                celda = _fmt(valor, 2)
+            elif clave in {"sucs", "aashto"} and columna == "Valor":
+                # LL e IP automáticos llegan en enteros de reporte.
+                celda = _fmt(
+                    valor, 0 if etiqueta in {"LL (%)", "IP (%)"} and isinstance(valor, int) else 2
+                )
+            else:
+                celda = valor
+            celdas.append(celda)
+        filas.append(celdas)
+    return filas
 
 
 def _tabla(
@@ -272,12 +332,18 @@ def _tabla(
     *,
     anchos: list[float] | None = None,
     encabezado: bool = True,
+    alturas: list[float | None] | None = None,
 ) -> Table:
     datos = []
+    estilo_encabezado = ParagraphStyle(
+        "GLEncabezadoTabla", parent=estilos["cell_bold"], textColor=colors.white
+    )
     for i, fila in enumerate(filas):
-        estilo_celda = estilos["cell_bold"] if encabezado and i == 0 else estilos["cell"]
+        estilo_celda = estilo_encabezado if encabezado and i == 0 else estilos["cell"]
         datos.append([_p(c, estilo_celda) for c in fila])
-    tabla = Table(datos, colWidths=anchos, hAlign="LEFT")
+    tabla = Table(
+        datos, colWidths=anchos, rowHeights=alturas, hAlign="LEFT", repeatRows=int(encabezado)
+    )
     comandos = [
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("GRID", (0, 0), (-1, -1), 0.4, GRIS_CLARO),
@@ -293,10 +359,6 @@ def _tabla(
                 ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
             ]
         )
-        for col in range(len(filas[0])):
-            datos[0][col].style = ParagraphStyle(
-                f"hdr{col}", parent=estilos["cell_bold"], textColor=colors.white
-            )
     else:
         comandos.append(("BACKGROUND", (0, 0), (-1, -1), FONDO))
     tabla.setStyle(TableStyle(comandos))
@@ -347,20 +409,75 @@ def _resumen_y_detalle(
         ]
         advertencias = list(resultado.advertencias)
     elif isinstance(resultado, ResultadoGranulometria):
+        grava, arena, finos = resultado.fracciones_experimentales
+        cortes = resultado.tamices_experimentales
         resumen = [
-            ("Grava", _fmt(resultado.grava_pct, 1, " %")),
-            ("Arena", _fmt(resultado.arena_pct, 1, " %")),
-            ("Finos", _fmt(resultado.finos_pct, 1, " %")),
-            ("Pasa N° 4", _fmt(resultado.pasa_n4, 1, " %")),
-            ("Pasa N° 200", _fmt(resultado.pasa_n200, 1, " %")),
-            ("D10", _fmt(resultado.d10, 4, " mm")),
-            ("D30", _fmt(resultado.d30, 4, " mm")),
-            ("D60", _fmt(resultado.d60, 4, " mm")),
-            ("Cu", _fmt(resultado.cu, 3)),
-            ("Cc", _fmt(resultado.cc, 3)),
+            ("Grava experimental", _fmt(grava, 2, " %")),
+            ("Arena experimental", _fmt(arena, 2, " %")),
+            ("Finos experimentales", _fmt(finos, 2, " %")),
+            ("Serie de tamices", resultado.serie_tamices or "Sin serie registrada"),
+            (
+                "Procedimiento",
+                "Lavado previo y tamizado seco" if resultado.lavado_previo else "Tamizado seco",
+            ),
+            ("Masa seca inicial", _fmt(resultado.peso_total_g, 2, " g")),
+            ("Suma retenida en tamices", _fmt(resultado.suma_retenida_g, 2, " g")),
+            (
+                "Masa de fondo medida",
+                _fmt(resultado.masa_pan_g, 2, " g") if resultado.fondo_medido else "Sin dato",
+            ),
+            (
+                "Remanente estimado" if not resultado.fondo_medido else "Diferencia de tamizado",
+                _fmt(
+                    resultado.masa_pan_g
+                    if not resultado.fondo_medido
+                    else resultado.diferencia_masa_g,
+                    2,
+                    " g",
+                ),
+            ),
+            *[
+                (
+                    f"Pasa N° {numero}" + (f" ({punto.abertura_mm:.3f} mm)" if punto else ""),
+                    _fmt(punto.pct_pasa, 2, " %")
+                    + (f" · {resultado.origen_pasante(punto.abertura_mm)}" if numero == 200 else "")
+                    if punto
+                    else "No determinable",
+                )
+                for numero, punto in cortes.items()
+            ],
+            ("D10", _fmt(resultado.d10, 2, " mm")),
+            ("D30", _fmt(resultado.d30, 2, " mm")),
+            ("D60", _fmt(resultado.d60, 2, " mm")),
+            ("Cu · Uniformidad", _fmt(resultado.cu, 2)),
+            ("Cc · Curvatura", _fmt(resultado.cc, 2)),
         ]
+        if resultado.lavado_previo:
+            resumen[6:6] = [
+                (
+                    "Masa seca posterior al lavado",
+                    _fmt(resultado.masa_seca_post_lavado_g, 2, " g"),
+                ),
+                (
+                    "Finos retirados por lavado",
+                    f"{_fmt(resultado.masa_finos_lavado_g, 2, ' g')} · {resultado.origen_finos_lavado}",
+                ),
+                (
+                    "Diferencia de lavado",
+                    "Sin pesada separada"
+                    if resultado.diferencia_lavado_g is None
+                    else _fmt(resultado.diferencia_lavado_g, 2, " g"),
+                ),
+            ]
         tabla = [
-            ["Tamiz", "Abertura (mm)", "Retenido (g)", "Retenido (%)", "Acumulado (%)", "Pasa (%)"]
+            [
+                "Tamiz o fondo",
+                "Abertura (mm)",
+                "Masa (g)",
+                "Retenido (%)",
+                "Acumulado (%)",
+                "Pasa (%)",
+            ]
         ]
         tabla += [
             [
@@ -373,8 +490,48 @@ def _resumen_y_detalle(
             ]
             for p in resultado.puntos
         ]
+        if resultado.fondo_medido:
+            tabla.append(
+                [
+                    "Fondo medido",
+                    "—",
+                    _fmt(resultado.masa_pan_g, 2),
+                    _fmt(100 * resultado.masa_pan_g / resultado.peso_total_g, 2),
+                    "—",
+                    "—",
+                ]
+            )
         advertencias = list(resultado.advertencias)
-        valido = resultado.valido
+        if (
+            resultado.serie_tamices == SERIE_FORMATO_LABORATORIO
+            and resultado.balance_cerrado
+            and resultado.corte_n200_para_clasificacion()[0] is not None
+        ):
+            advertencias = [
+                a for a in advertencias if not a.startswith("N° 200 registrado a 0.074 mm.")
+            ]
+        for numero, abertura, pasante in resultado.pasantes_referencia:
+            if (
+                numero in (4, 10, 40)
+                and pasante is not None
+                and (cortes[numero] is None or cortes[numero].abertura_mm != abertura)
+            ):
+                resumen.append(
+                    (
+                        f"Pasa nominal N° {numero} ({abertura:.3f} mm)",
+                        f"{_fmt(pasante, 2, ' %')} · {resultado.origen_pasante(abertura)}",
+                    )
+                )
+        if (
+            resultado.balance_cerrado
+            and resultado.abertura_n200_mm != 0.075
+            and resultado.serie_tamices != SERIE_FORMATO_LABORATORIO
+        ):
+            nominal, origen, _ = resultado.corte_nominal_n200()
+            resumen.append(
+                ("Pasa nominal N° 200 (0.075 mm)", f"{_fmt(nominal, 2, ' %')} · {origen}")
+            )
+        valido = resultado.valido and resultado.balance_cerrado
     elif isinstance(resultado, ResultadoGravedadEspecifica):
         resumen = [
             ("Gs a T del ensayo", _fmt(resultado.gs_ensayo, 3)),
@@ -382,6 +539,7 @@ def _resumen_y_detalle(
             ("Factor K", _fmt(resultado.factor_k, 5)),
             ("Temperatura del ensayo", _fmt(resultado.temperatura_c, 1, " °C")),
             ("Densidad del agua a T", _fmt(resultado.densidad_agua_g_cm3, 5, " g/cm³")),
+            ("Fuente de la densidad del agua", FUENTE_DENSIDAD_AGUA),
             ("Resultado válido", _fmt(resultado.valido)),
         ]
         advertencias = list(resultado.advertencias)
@@ -390,20 +548,30 @@ def _resumen_y_detalle(
         valido = resultado.valido
     elif isinstance(resultado, ResultadoLimiteLiquido):
         resumen = [
-            ("Límite líquido LL", _fmt(resultado.limite_liquido_pct, 1, " %")),
+            (
+                "Límite líquido LL experimental",
+                _fmt(resultado.limite_liquido_pct, 2, " %"),
+            ),
+            ("Pendiente m", _fmt(resultado.pendiente, 6)),
+            ("Intercepto b", _fmt(resultado.intercepto, 6, " %")),
             ("R² del ajuste", _fmt(resultado.r2, 3)),
             ("Determinaciones", str(resultado.n_puntos)),
         ]
         tabla = [["Golpes (N)", "Humedad (%)"]]
-        tabla += [[_fmt(n, 0), _fmt(w, 2)] for n, w in resultado.puntos]
+        tabla += [[str(int(n)), _fmt(w, 2)] for n, w in resultado.puntos]
         advertencias = list(resultado.advertencias)
     elif isinstance(resultado, ResultadoLimitePlastico):
         resumen = [
-            ("Límite plástico LP", _fmt(resultado.limite_plastico_pct, 1, " %")),
+            (
+                "Límite plástico LP experimental",
+                _fmt(resultado.limite_plastico_pct, 2, " %"),
+            ),
             ("Desviación estándar", _fmt(resultado.desviacion_pct, 2, " %")),
             ("Determinaciones", str(resultado.n_puntos)),
         ]
         advertencias = list(resultado.advertencias)
+    elif isinstance(resultado, ResultadoNoPlastico):
+        resumen = [("Condición registrada", "No plástica (NP)"), ("Índice de plasticidad IP", "NP")]
     elif isinstance(resultado, ResultadoSUCS):
         resumen = [
             ("Símbolo SUCS", resultado.simbolo),
@@ -417,7 +585,7 @@ def _resumen_y_detalle(
         resumen = [
             ("Grupo AASHTO", resultado.simbolo),
             ("Descripción", resultado.descripcion),
-            ("Índice de grupo", _fmt(resultado.indice_grupo)),
+            ("Índice de grupo", _fmt(resultado.indice_grupo, 0)),
             ("Determinado", _fmt(resultado.determinado)),
         ]
         if resultado.motivo:
@@ -531,25 +699,30 @@ def _resumen_y_detalle(
 def _conclusion_automatica(clave: str, resultado: object) -> str:
     """Conclusión factual, sin recomendaciones ni juicios de aptitud."""
     if isinstance(resultado, ResultadoHumedad):
-        return f"El contenido de humedad promedio determinado es {resultado.promedio_pct:.2f} % ({resultado.n_especimenes} especímenes)."
+        return f"El contenido de humedad promedio determinado es {_fmt(resultado.promedio_pct, 2, ' %')} ({resultado.n_especimenes} especímenes)."
     if isinstance(resultado, ResultadoGranulometria):
-        if resultado.grava_pct is None:
+        if not resultado.balance_cerrado:
+            return "Se calculó una granulometría provisional con balance de masas sin verificar."
+        grava, arena, finos = resultado.fracciones_experimentales
+        if grava is None or arena is None or finos is None:
             return "No fue posible determinar las fracciones granulométricas principales por falta de tamices de referencia."
         return (
-            f"La muestra contiene {resultado.grava_pct:.1f} % de grava, "
-            f"{resultado.arena_pct:.1f} % de arena y {resultado.finos_pct:.1f} % de finos."
+            f"La muestra contiene {_fmt(grava, 2, ' %')} de grava, "
+            f"{_fmt(arena, 2, ' %')} de arena y {_fmt(finos, 2, ' %')} de finos en los cortes registrados."
         )
     if isinstance(resultado, ResultadoGravedadEspecifica):
         if resultado.valido:
             return (
                 f"La gravedad específica de sólidos corregida a 20 °C es "
-                f"{resultado.gs_20c:.3f} (ensayo a {resultado.temperatura_c:.1f} °C)."
+                f"{_fmt(resultado.gs_20c, 3)} (ensayo a {resultado.temperatura_c:.1f} °C)."
             )
         return "El resultado de gravedad específica no cumple el intervalo físico y no se acepta."
     if isinstance(resultado, ResultadoLimiteLiquido):
-        return f"El límite líquido ajustado a 25 golpes es {resultado.limite_liquido_pct:.1f} %."
+        return f"El límite líquido ajustado a 25 golpes es {_fmt(resultado.limite_liquido_pct, 2, ' %')}."
     if isinstance(resultado, ResultadoLimitePlastico):
-        return f"El límite plástico promedio es {resultado.limite_plastico_pct:.1f} %."
+        return f"El límite plástico promedio es {_fmt(resultado.limite_plastico_pct, 2, ' %')}."
+    if isinstance(resultado, ResultadoNoPlastico):
+        return "Se registró la condición no plástica (NP) observada en el ensayo."
     if isinstance(resultado, ResultadoSUCS):
         if resultado.determinado:
             return f"La clasificación SUCS determinada es {resultado.simbolo} ({resultado.descripcion})."
@@ -585,6 +758,7 @@ def _conclusion_automatica(clave: str, resultado: object) -> str:
 def _payload_hash(
     metadatos: MetadatosInforme,
     resultados: dict[str, object],
+    entradas: dict[str, list[list[object]]],
 ) -> str:
     def convertir(obj: object):
         if dataclasses.is_dataclass(obj):
@@ -598,6 +772,7 @@ def _payload_hash(
     contenido = {
         "metadatos": dataclasses.asdict(metadatos),
         "resultados": {k: convertir(v) for k, v in resultados.items()},
+        "entradas": entradas,
     }
     texto = json.dumps(contenido, ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha256(texto.encode("utf-8")).hexdigest()
@@ -609,6 +784,8 @@ def generar_informe_pdf(
     figuras: dict[str, bytes] | None = None,
     *,
     version: str = "3.0",
+    ensayos: tuple[DefinicionEnsayo, ...] = ENSAYOS,
+    entradas: dict[str, list[list[object]]] | None = None,
 ) -> bytes:
     """Genera el informe PDF y devuelve sus bytes.
 
@@ -617,14 +794,20 @@ def generar_informe_pdf(
         resultados: mapa clave → resultado del motor de cálculo.
         figuras: mapa clave → PNG en bytes.
         version: versión del software para trazabilidad.
+        ensayos: catálogo que define el contenido y el orden del informe.
+        entradas: tablas de lecturas usadas al guardar cada resultado.
 
     Raises:
         GeoLabError: si ReportLab no puede construir el documento.
     """
     figuras = figuras or {}
+    definiciones_con_resultado = [d for d in ensayos if d.clave in resultados]
+    procesados = [d.clave for d in definiciones_con_resultado]
+    resultados = {clave: resultados[clave] for clave in procesados}
+    entradas = {clave: tabla for clave, tabla in (entradas or {}).items() if clave in resultados}
     normal, negrita = _registrar_fuentes()
     estilos = _estilos()
-    hash_doc = _payload_hash(metadatos, resultados)
+    hash_doc = _payload_hash(metadatos, resultados, entradas)
     ahora = datetime.now().astimezone()
     identificador = f"GL-{ahora:%Y%m%d-%H%M%S}-{hash_doc[:8]}"
     buffer = io.BytesIO()
@@ -649,13 +832,16 @@ def generar_informe_pdf(
             canvas.line(1.8 * cm, 1.35 * cm, A4[0] - 1.8 * cm, 1.35 * cm)
             canvas.setFont(normal, 7)
             canvas.setFillColor(GRIS)
-            canvas.drawString(1.8 * cm, 1.0 * cm, f"GeoLab Suite | Informe {identificador}")
+            marca_demo = " | Datos sintéticos" if metadatos.modo_demo else ""
+            canvas.drawString(
+                1.8 * cm, 1.0 * cm, f"GeoLab Suite | Informe {identificador}{marca_demo}"
+            )
             canvas.drawRightString(A4[0] - 1.8 * cm, 1.0 * cm, f"Página {documento.page}")
             canvas.restoreState()
 
         story: list[object] = []
         story.append(_p("GeoLab Suite", estilos["subtitle"]))
-        story.append(_p("Informe geotécnico de laboratorio", estilos["title"]))
+        story.append(_p("Informe técnico de ensayos de laboratorio", estilos["title"]))
         modo = "DATOS DE DEMOSTRACIÓN" if metadatos.modo_demo else "DATOS REALES"
         story.append(
             _p(
@@ -676,7 +862,6 @@ def generar_informe_pdf(
             ["Fecha de ensayo", metadatos.fecha_ensayo or "No indicada"],
             ["Responsable", metadatos.responsable or "No indicado"],
             ["Identificador", identificador],
-            ["Hash SHA-256", hash_doc],
             ["Versión de software", version],
         ]
         story.append(_tabla(portada, estilos, anchos=[4.0 * cm, 12.8 * cm], encabezado=False))
@@ -692,79 +877,156 @@ def generar_informe_pdf(
             )
             story.append(Spacer(1, 6))
 
-        procesados = [clave for clave in resultados if clave in _ORDEN]
         story.append(_p("1. Estado de los ensayos", estilos["h1"]))
         estado = [["Ensayo", "Norma", "Estado"]]
-        for definicion in ENSAYOS:
+        for definicion in ensayos:
             estado.append(
                 [
                     definicion.titulo,
                     definicion.norma,
-                    "Procesado" if definicion.clave in resultados else "Pendiente / no registrado",
+                    estado_resultado(resultados.get(definicion.clave)),
                 ]
             )
         story.append(_tabla(estado, estilos, anchos=[7.2 * cm, 6.2 * cm, 3.4 * cm]))
-        story.append(Spacer(1, 5))
-        story.append(
-            _p(
-                "La ausencia de un ensayo en este informe significa que no fue procesado en la "
-                "sesión; no implica un resultado favorable ni desfavorable.",
-                estilos["small"],
-            )
-        )
 
         if procesados:
             story.append(_p("2. Resultados de los ensayos procesados", estilos["h1"]))
-            for clave in sorted(procesados, key=lambda k: _ORDEN[k]):
+            for numero, definicion in enumerate(definiciones_con_resultado, 1):
+                clave = definicion.clave
                 resultado = resultados[clave]
                 resumen, tabla, advertencias, valido = _resumen_y_detalle(clave, resultado)
-                story.append(_p(f"2.{_ORDEN[clave]}. {_TITULOS[clave]}", estilos["h2"]))
-                story.append(_p(f"Norma de referencia: {_NORMAS[clave]}", estilos["small"]))
-                story.append(
-                    _p(
-                        "Estado: "
-                        + (
-                            "Resultado válido según las validaciones automáticas."
-                            if valido
-                            else "Resultado NO válido o indeterminado; revise las advertencias."
-                        ),
-                        estilos["small"],
-                    )
+                lecturas = entradas.get(clave)
+                pesadas_atterberg = (
+                    clave in {"limite_liquido", "limite_plastico"}
+                    and bool(lecturas)
+                    and "Masa recipiente (g)" in lecturas[0]
                 )
+                if lecturas and pesadas_atterberg:
+                    tabla = _formatear_lecturas(clave, lecturas)
+                nota_reporte = None
+                if isinstance(resultado, ResultadoLimiteLiquido) and not isinstance(
+                    resultados.get("limite_plastico"), ResultadoLimitePlastico
+                ):
+                    nota_reporte = (
+                        f"LL de reporte al entero · {round(resultado.limite_liquido_pct)} %."
+                    )
+                if isinstance(resultado, ResultadoLimitePlastico):
+                    ll = resultados.get("limite_liquido")
+                    ip_decimal = None
+                    lp = resultado.limite_plastico_pct
+                    nota_reporte = f"LP de reporte al entero · {round(lp)} %."
+                    if isinstance(ll, ResultadoLimiteLiquido):
+                        ll_entero, lp_entero, ip_entero = limites_para_reporte(
+                            ll.limite_liquido_pct, lp
+                        )
+                        try:
+                            ip_decimal = calcular_indice_plasticidad(ll.limite_liquido_pct, lp)
+                        except ValidacionError as exc:
+                            advertencias.append(str(exc))
+                        if ip_entero is None:
+                            advertencias.append(
+                                "LL y LP al entero no permiten un IP positivo. Revise o confirme NP."
+                            )
+                        nota_reporte = (
+                            f"Valores de reporte al entero · LL {_fmt(ll_entero, 0, ' %')}, "
+                            f"LP {_fmt(lp_entero, 0, ' %')}, IP {_fmt(ip_entero, 0, ' %')}."
+                        )
+                    resumen.append(
+                        ("Índice de plasticidad IP experimental", _fmt(ip_decimal, 2, " %"))
+                    )
+                encabezado_ensayo = [
+                    _p(f"2.{numero}. {definicion.titulo}", estilos["h2"]),
+                    _p(f"Referencia de método: {definicion.norma}", estilos["small"]),
+                ]
+                if isinstance(resultado, ResultadoGranulometria) and resultado.lavado_previo:
+                    referencia_lavado = (
+                        "ASTM D1140" if resultado.abertura_n200_mm == 0.075 else "MTC E 107"
+                    )
+                    encabezado_ensayo.append(
+                        _p(f"Referencia para el lavado: {referencia_lavado}", estilos["small"])
+                    )
+                if clave == "aashto":
+                    encabezado_ensayo.append(
+                        _p(
+                            "Se usan pasantes, LL e IP al entero más cercano. Los empates de redondeo se resuelven al par.",
+                            estilos["small"],
+                        )
+                    )
+                if not valido:
+                    encabezado_ensayo.append(
+                        _p(f"Estado: {estado_resultado(resultado)}", estilos["small"])
+                    )
+                for parrafo in encabezado_ensayo:
+                    parrafo.keepWithNext = True
+                story.extend(encabezado_ensayo)
+                if (
+                    lecturas
+                    and not pesadas_atterberg
+                    and clave not in {"granulometria", "limite_liquido"}
+                ):
+                    titulo_entradas = _p("Datos de entrada registrados", estilos["small"])
+                    titulo_entradas.keepWithNext = True
+                    story.append(titulo_entradas)
+                    anchos_entrada = (
+                        [4.8 * cm, 2.8 * cm, 9.2 * cm] if clave in {"sucs", "aashto"} else None
+                    )
+                    story.append(
+                        _tabla(_formatear_lecturas(clave, lecturas), estilos, anchos=anchos_entrada)
+                    )
+                    story.append(Spacer(1, 4))
                 if resumen:
                     filas = [["Parámetro", "Valor"]] + [[k, v] for k, v in resumen]
-                    story.append(_tabla(filas, estilos, anchos=[6.0 * cm, 10.8 * cm]))
+                    anchos = [6.0 * cm, 10.8 * cm]
+                    if isinstance(resultado, ResultadoGranulometria):
+                        filas = [["Parámetro", "Valor", "Parámetro", "Valor"]]
+                        for izquierda, derecha in zip(resumen[::2], resumen[1::2], strict=False):
+                            filas.append([*izquierda, *derecha])
+                        if len(resumen) % 2:
+                            filas.append([*resumen[-1], "", ""])
+                        anchos = [3.85 * cm, 4.55 * cm] * 2
+                    tabla_resumen = _tabla(filas, estilos, anchos=anchos)
+                    story.append(tabla_resumen)
+                if nota_reporte is not None:
+                    story.append(_p(nota_reporte, estilos["small"]))
                 if tabla:
                     story.append(Spacer(1, 4))
                     story.append(_tabla(tabla, estilos))
-                if advertencias:
-                    story.append(Spacer(1, 3))
-                    for advertencia in advertencias:
-                        story.append(_p(f"Advertencia: {advertencia}", estilos["small"]))
-                imagen = _imagen(figuras.get(clave, b""))
+                notas = [_p(f"Advertencia: {aviso}", estilos["small"]) for aviso in advertencias]
+                png = figuras.get(clave, b"")
+                leyenda = f"Figura · {definicion.titulo}."
+                if clave == "sucs" and lecturas:
+                    parametros = {fila[0]: fila[1] for fila in lecturas[1:]}
+                    ll, ip = parametros.get("LL (%)"), parametros.get("IP (%)")
+                    if isinstance(ll, (int, float)) and isinstance(ip, (int, float)):
+                        png = grafica_carta_plasticidad(ll, ip)
+                        leyenda = (
+                            f"Carta de plasticidad de Casagrande · LL = {ll:g} %, IP = {ip:g} %."
+                        )
+                imagen = _imagen(
+                    png,
+                    max_ancho=(15.5 if clave == "granulometria" else 12.0) * cm,
+                )
                 if imagen is not None:
-                    story.append(Spacer(1, 4))
-                    story.append(imagen)
                     story.append(
-                        _p("Figura generada a partir de los datos procesados.", estilos["center"])
+                        KeepTogether(
+                            [
+                                Spacer(1, 4),
+                                *notas,
+                                imagen,
+                                _p(leyenda, estilos["center"]),
+                            ]
+                        )
                     )
+                else:
+                    story.extend(notas)
                 story.append(Spacer(1, 4))
-                if clave != sorted(procesados, key=lambda k: _ORDEN[k])[-1]:
-                    story.append(PageBreak())
         else:
             story.append(_p("2. Resultados de los ensayos procesados", estilos["h1"]))
             story.append(_p("No se procesaron ensayos en esta sesión.", estilos["normal"]))
 
         story.append(_p("3. Conclusiones automáticas descriptivas", estilos["h1"]))
-        story.append(
-            _p(
-                "Las siguientes conclusiones se generan únicamente a partir de los resultados "
-                "procesados. No constituyen recomendaciones de diseño ni juicios de aptitud.",
-                estilos["small"],
-            )
-        )
         if procesados:
-            for clave in sorted(procesados, key=lambda k: _ORDEN[k]):
+            for clave in procesados:
                 story.append(
                     _p(f"• {_conclusion_automatica(clave, resultados[clave])}", estilos["normal"])
                 )
@@ -785,24 +1047,56 @@ def generar_informe_pdf(
                 )
             )
 
-        story.append(_p("5. Limitaciones y alcance", estilos["h1"]))
-        limitaciones = [
-            "El informe refleja exclusivamente los datos ingresados en la sesión y los cálculos automáticos ejecutados.",
-            "La validez normativa de los ensayos depende del procedimiento de laboratorio, la calibración de equipos y la representatividad del muestreo.",
-            "Los resultados marcados como no válidos o indeterminados no deben emplearse para diseño.",
-            "Las conclusiones automáticas son descriptivas; las decisiones de diseño requieren revisión y firma de un profesional competente.",
-            "En modo demostración, los datos son ficticios y el documento no tiene validez técnica.",
-        ]
-        for texto in limitaciones:
-            story.append(_p(f"• {texto}", estilos["normal"]))
-
-        story.append(Spacer(1, 12))
         firma = [
             ["Elaborado por", "Revisado / aprobado por"],
             [metadatos.responsable or "________________", "________________"],
-            ["Fecha", "Firma y sello"],
+            ["", ""],
+            ["Fecha: ____________________", "Firma y sello"],
         ]
-        story.append(_tabla(firma, estilos, anchos=[8.4 * cm, 8.4 * cm]))
+        story.append(
+            KeepTogether(
+                [
+                    Spacer(1, 8),
+                    _tabla(
+                        firma,
+                        estilos,
+                        anchos=[8.4 * cm, 8.4 * cm],
+                        alturas=[None, None, 4 * cm, None],
+                    ),
+                ]
+            )
+        )
+
+        story.append(_p("5. Limitaciones y alcance", estilos["h1"]))
+        limitaciones = [
+            "Los controles internos orientan la revisión de datos y cálculos. El contraste normativo requiere las ediciones adoptadas, los registros del laboratorio y la verificación del muestreo y los equipos.",
+            "El informe resume los resultados de la sesión. Su interpretación para decisiones de diseño requiere revisión y firma profesional.",
+        ]
+        if metadatos.modo_demo:
+            limitaciones.append(
+                "Los datos sintéticos ilustran el uso del sistema y el formato del informe."
+            )
+        for texto in limitaciones:
+            story.append(_p(f"• {texto}", estilos["normal"]))
+
+        story.append(
+            KeepTogether(
+                [
+                    _p("6. Trazabilidad", estilos["h1"]),
+                    _tabla(
+                        [["Hash SHA-256", hash_doc], ["Versión de software", version]],
+                        estilos,
+                        anchos=[4 * cm, 12.8 * cm],
+                        encabezado=False,
+                    ),
+                    _p(
+                        "Huella de los metadatos, resultados y datos de entrada registrados de los ensayos incluidos. "
+                        "La versión, las figuras y el archivo PDF se registran fuera de la huella.",
+                        estilos["small"],
+                    ),
+                ]
+            )
+        )
 
         doc.build(story, onFirstPage=pie_pagina, onLaterPages=pie_pagina)
     except GeoLabError:

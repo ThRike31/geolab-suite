@@ -9,6 +9,7 @@ from __future__ import annotations
 import matplotlib.pyplot as plt
 import pytest
 
+from services import graficas
 from services.graficas import (
     grafica_carta_plasticidad,
     grafica_cbr,
@@ -41,6 +42,34 @@ def _comprobar(png: bytes | None) -> None:
 
 def test_granulometria(resultados) -> None:
     _comprobar(grafica_granulometria(resultados["granulometria"]))
+
+
+def test_curva_granulometrica_invertida_con_fracciones_en_la_figura(resultados, monkeypatch):
+    resultado = resultados["granulometria"]
+    exportar = graficas._a_png
+
+    def revisar(fig):
+        curva, pie = fig.axes
+        assert curva.get_xscale() == "log"
+        mayor, menor = curva.get_xlim()
+        assert menor < min(p.abertura_mm for p in resultado.puntos)
+        assert mayor > max(p.abertura_mm for p in resultado.puntos)
+        assert curva.get_ylim() == (0, 100)
+        assert len(curva.xaxis.get_minorticklocs()) > 0
+        assert list(curva.lines[0].get_xdata()) == [p.abertura_mm for p in resultado.puntos]
+        celdas = pie.tables[0].get_celld()
+        assert [celdas[0, i].get_text().get_text() for i in range(3)] == [
+            "GRAVA (%)",
+            "ARENA (%)",
+            "FINOS (%)",
+        ]
+        assert [celdas[1, i].get_text().get_text() for i in range(3)] == [
+            f"{valor:.2f}" for valor in resultado.fracciones_experimentales
+        ]
+        return exportar(fig)
+
+    monkeypatch.setattr(graficas, "_a_png", revisar)
+    _comprobar(grafica_granulometria(resultado))
 
 
 def test_limite_liquido(resultados) -> None:

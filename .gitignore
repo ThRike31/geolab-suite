@@ -11,18 +11,39 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 .coverage
+.coverage.*
 htmlcov/
 coverage.xml
 
 # Streamlit
 .streamlit/secrets.toml
+secrets.toml
 
 # Artefactos generados
 *.pdf
-!docs/*.pdf
 *.png
-!docs/**/*.png
+*.jpg
+*.jpeg
+*.xlsx
+*.xls
+*.xlsm
+*.ods
+*.csv
+*.zip
+*.7z
+*.rar
+*.bundle
 *.log
+
+# Evidencia y notas locales de validación
+/AUDITORIA_GEOLAB.md
+/COMPARATIVO_*_GEOLAB.md
+/INFORME_IMPLEMENTACION_GEOLAB.md
+/MEJORAS_INTERFAZ_GEOLAB.md
+/MEJORAS_V2_INTERFAZ_GEOLAB.md
+/VALIDACION_GRANULOMETRIA_LAVADO.md
+/VALIDACION_TECNICA_GEOLAB.md
+/RESPALDO_*
 
 # Editores / sistema
 .vscode/
@@ -33,3 +54,7 @@ Thumbs.db
 # Variables de entorno
 .env
 .env.*
+*.pem
+*.key
+*.pfx
+*.p12

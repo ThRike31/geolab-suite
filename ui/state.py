@@ -7,6 +7,7 @@ demostración con datos reales dentro de una misma sesión.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import datetime
 from typing import Any
 
@@ -29,6 +30,9 @@ def inicializar_estado() -> None:
         "resultados": {},
         "graficas": {},
         "meta_resultados": {},
+        "borradores": {},
+        "bases_editor": {},
+        "muestra": "DEMO-01" if st.session_state.get("modo_demo", False) else "",
         "modo_demo": False,
         "generacion": 0,
         "informe_bytes": None,
@@ -54,6 +58,9 @@ def limpiar_resultados(*, incrementar_generacion: bool = False) -> None:
     st.session_state.meta_resultados = {}
     _limpiar_informe()
     if incrementar_generacion:
+        st.session_state.borradores = {}
+        st.session_state.bases_editor = {}
+        st.session_state.muestra = "DEMO-01" if st.session_state.modo_demo else ""
         st.session_state.generacion = int(st.session_state.get("generacion", 0)) + 1
 
 
@@ -73,7 +80,14 @@ def reiniciar_sesion() -> None:
 
 def invalidar(*claves: str) -> None:
     """Elimina resultados dependientes y el informe obsoleto."""
-    for clave in claves:
+    pendientes = list(claves)
+    visitadas: set[str] = set()
+    while pendientes:
+        clave = pendientes.pop()
+        if clave in visitadas:
+            continue
+        visitadas.add(clave)
+        pendientes.extend(DEPENDENCIAS.get(clave, ()))
         st.session_state.resultados.pop(clave, None)
         st.session_state.graficas.pop(clave, None)
         st.session_state.meta_resultados.pop(clave, None)
@@ -86,6 +100,7 @@ def guardar_resultado(
     *,
     figura: bytes | None = None,
     firma: str | None = None,
+    entradas: list[list[object]] | None = None,
     invalidar_dependientes: bool = True,
 ) -> None:
     """Guarda un resultado válido y marca su procedencia."""
@@ -98,6 +113,8 @@ def guardar_resultado(
         "fecha": datetime.now().astimezone().isoformat(timespec="seconds"),
         "modo_demo": bool(st.session_state.get("modo_demo", False)),
         "firma": firma,
+        "entradas": deepcopy(entradas),
+        "muestra": st.session_state.muestra,
     }
     if invalidar_dependientes:
         invalidar(*DEPENDENCIAS.get(clave, ()))
@@ -147,6 +164,15 @@ def generacion() -> int:
 def clave_widget(nombre: str) -> str:
     """Clave estable por sesión y por reinicio de modo."""
     return f"{nombre}__g{generacion()}"
+
+
+def cambiar_muestra(codigo: str) -> None:
+    """Empieza otra captura cuando cambia la identificación de muestra."""
+    codigo = codigo.strip()
+    if codigo and codigo != st.session_state.muestra:
+        limpiar_resultados(incrementar_generacion=True)
+        st.session_state.muestra = codigo
+        registrar_mensaje("Muestra registrada. Puede iniciar la captura de ensayos.")
 
 
 def registrar_mensaje(mensaje: str, tipo: str = "info") -> None:

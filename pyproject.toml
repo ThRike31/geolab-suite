@@ -7,7 +7,7 @@ name = "geolab-suite"
 version = "3.0.0"
 description = "Procesamiento geotécnico trazable: cálculo, validación y reporte en una sola sesión"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12,<4"
 license = { text = "Académico — uso educativo" }
 authors = [{ name = "GeoLab Suite" }]
 dependencies = [

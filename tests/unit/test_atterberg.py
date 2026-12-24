@@ -75,9 +75,24 @@ def test_valores_fuera_de_rango_10_40_generan_advertencia() -> None:
 
 
 def test_r2_bajo_genera_advertencia() -> None:
-    r = calcular_limite_liquido([(10, 20.0), (25, 40.0), (40, 25.0)])
+    r = calcular_limite_liquido([(10, 40.0), (25, 20.0), (40, 35.0)])
+    assert r.pendiente < 0
     assert r.r2 < 0.90
     assert any("R²" in a for a in r.advertencias)
+
+
+@pytest.mark.parametrize(
+    ("puntos", "motivo"),
+    [
+        ([(10, 40), (25, 40), (30, 40)], "decreciente"),
+        ([(10, 10), (25, 20), (30, 30)], "decreciente"),
+        ([(10, 40), (15, 38), (20, 36)], "extrapolación"),
+        ([(10.5, 40), (25, 38), (30, 36)], "entero"),
+    ],
+)
+def test_curvas_sin_interpolacion_fisica_se_rechazan(puntos, motivo) -> None:
+    with pytest.raises(ValidacionError, match=motivo):
+        calcular_limite_liquido(puntos)
 
 
 def test_limite_plastico_promedio_y_desviacion() -> None:
@@ -92,9 +107,9 @@ def test_limite_plastico_requiere_dos_determinaciones() -> None:
         calcular_limite_plastico([18.0])
 
 
-def test_limite_plastico_fuera_de_rango() -> None:
+def test_limite_plastico_rechaza_humedad_negativa() -> None:
     with pytest.raises(ValidacionError):
-        calcular_limite_plastico([18.0, 120.0])
+        calcular_limite_plastico([18.0, -1.0])
 
 
 def test_limite_plastico_con_dispersion_genera_advertencia() -> None:

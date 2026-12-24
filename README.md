@@ -1,279 +1,93 @@
 # GeoLab Suite v3.0
 
-Aplicación de escritorio/servidor local para procesar ensayos de mecánica de suelos,
-validar los datos, conservar la trazabilidad de cada cálculo y generar un informe PDF
-en memoria. La versión 3.0 es una refactorización auditable del prototipo original:
-se separó el motor de cálculo de Streamlit, se corrigieron errores de cálculo y se
-reforzaron la validación, la seguridad y las pruebas.
+GeoLab Suite es una aplicación web en Python y Streamlit para registrar, procesar y
+documentar ensayos de mecánica de suelos. Se desarrolló para el Trabajo de Investigación
+Formativa del curso de Mecánica de Suelos de la Facultad de Ingeniería Civil de la
+Universidad Nacional Santiago Antúnez de Mayolo (FIC-UNASAM).
 
-> **Estado:** proyecto académico. No sustituye el criterio de un ingeniero competente
-> ni reemplaza los procedimientos normativos completos de laboratorio.
+## Alcance académico
 
----
+| Módulo | Funcionalidad |
+| --- | --- |
+| Contenido de humedad | Cálculo gravimétrico por espécimen a partir de pesadas. |
+| Granulometría por tamizado | Captura por formatos de laboratorio o nominal ASTM E11, con y sin lavado, balance de masas y curva semilogarítmica. |
+| Límites de Atterberg | LL, LP e IP, curva de fluidez e ingreso de pesadas o humedades. |
+| Gravedad específica de sólidos | Cálculo por picnómetro y corrección a 20 °C con la temperatura registrada. |
+| Clasificación de suelos | SUCS y AASHTO con procedencia de parámetros y controles de transferencia. |
+| Informe técnico | PDF con entradas, resultados, figuras, advertencias, firmas y huella SHA-256 de los metadatos y datos de los ensayos incluidos. |
 
-## 1. Inicio rápido
+El perfil académico es el predeterminado. El código de los módulos de Proctor, CBR,
+corte directo, compresión no confinada, consolidación y densidad de campo se conserva
+en el repositorio.
 
-### Requisitos
+## Ejecutar en local
 
-- Python **3.11 o superior** (probado localmente con 3.14.10; CI configurada con 3.13).
-- Windows, Linux o macOS. No requiere base de datos ni servicios externos.
-- No se usa SciPy: la interpolación y los ajustes se resuelven con NumPy.
+Se recomienda **Python 3.14**, verificado en Windows con **3.14.10**. Los paquetes de
+ejecución están fijados en `requirements.txt` y requieren Python 3.12 o superior.
 
-### Instalación y ejecución
-
-**Windows (PowerShell)**
+Desde la raíz del repositorio, en Windows PowerShell:
 
 ```powershell
-cd "C:\ruta\al\proyecto"
-python -m venv venv
-.\venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-python -m streamlit run app.py
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-**Linux / macOS**
+En Linux o macOS:
 
 ```bash
-cd /ruta/al/proyecto
-python3 -m venv venv
-source venv/bin/activate
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-python -m streamlit run app.py
+python3.14 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m streamlit run app.py
 ```
 
-La aplicación queda disponible en `http://localhost:8501`. Para detenerla, `Ctrl+C`.
+Abra [http://localhost:8501](http://localhost:8501). Para empezar con los formularios
+vacíos, conserve el modo real y registre un código de muestra en la barra lateral.
+Ingrese las observaciones experimentales, calcule los ensayos, revise los insumos de
+clasificación y descargue el PDF desde **Informe PDF**.
 
-### Instalación para desarrollo
+**Modo demostración** carga datos sintéticos y los identifica en la aplicación y el PDF.
+Cambiar de modo o registrar otra muestra reinicia la captura de la sesión. Descargue
+el informe antes de iniciar otra captura.
+
+## Desplegar en Streamlit Community Cloud
+
+Después de publicar el repositorio en GitHub, inicie sesión en
+[Streamlit Community Cloud](https://share.streamlit.io) y seleccione **Create app**.
+Indique el repositorio, la rama publicada y `app.py` como archivo principal.
+Elija **Python 3.14** en **Advanced settings** y pulse **Deploy**. La aplicación usa
+`requirements.txt` en la raíz y funciona sin secretos de despliegue.
+[Guía oficial de despliegue](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
+
+## Pruebas
 
 ```bash
-pip install -r requirements-dev.txt
-```
-
-`requirements-dev.txt` incluye pruebas, cobertura, Ruff, Bandit y pip-audit, además de
-`pypdf` para verificar el contenido del PDF generado.
-
----
-
-## 2. Verificación
-
-```bash
-# Pruebas + cobertura del motor de cálculo (falla si baja de 90 %)
-python -m pytest --cov --cov-report=term-missing --cov-fail-under=90
-
-# Estilo y formato
+python -m pip install -r requirements-dev.txt
+python -m pytest --cov --cov-report=term --cov-fail-under=90
 ruff check .
 ruff format --check .
-
-# Seguridad estática y auditoría de dependencias
-bandit -q -c pyproject.toml -r core services ui utils app.py
-pip-audit -r requirements.txt
-
-# Medición reproducible de rendimiento (opcional)
-python scripts/benchmark.py
 ```
 
-Resultados reales de esta revisión (Windows, Python 3.14.10):
+Verificación de esta versión en Windows con Python 3.14.10: **348 de 348 pruebas
+aprobadas**, 0 fallidas, 0 omitidas y **94,44 % de cobertura** del motor `core/`,
+con medición de ramas habilitada. Ruff aprobó análisis y formato. El flujo de CI
+está configurado para Python 3.14 en Linux y Windows.
 
-- **270 pruebas aprobadas** (217 unitarias, 53 de integración), 0 fallidas.
-- **93.26 %** de cobertura de ramas sobre `core/` (umbral exigido: 90 %).
-- **Ruff**: `All checks passed!` y `69 files already formatted`.
-- **Bandit**: sin hallazgos (`No issues identified`).
-- **pip-audit**: `No known vulnerabilities found`.
+## Limitaciones
 
-Los detalles y la interpretación están en [`docs/pruebas.md`](docs/pruebas.md) y
-[`docs/seguridad.md`](docs/seguridad.md). Las cifras no se extrapolan a otros equipos
-ni a una ejecución de CI que aún no se haya realizado.
+- La aplicación procesa las lecturas ingresadas. La preparación de muestras, la
+  calibración y la interpretación profesional se verifican por separado.
+- El balance de masas abierto bloquea la clasificación. Las fracciones granulométricas
+  permanecen disponibles como resultados provisionales.
+- El formato de laboratorio permite usar el pasante medido del N.º 200 a 0,074 mm como
+  criterio de compatibilidad, identificado en la procedencia del informe. La serie
+  ASTM usa 0,075 mm como referencia nominal. La equivalencia normativa entre cortes
+  queda sin verificar.
+- Los diámetros efectivos requieren un intervalo experimental que acote el porcentaje
+  objetivo. La clasificación puede quedar indeterminada por datos insuficientes.
+- El estado vive en la sesión de Streamlit. El informe se genera en memoria y el
+  programa carece de cuentas de usuario y almacenamiento persistente.
 
----
-
-## 3. Módulos disponibles
-
-| N.º | Módulo | Referencia principal | Unidades de salida |
-|----|--------|----------------------|--------------------|
-| 1 | Contenido de humedad | ASTM D2216 / NTP 339.127 | % |
-| 2 | Granulometría por tamizado | ASTM D6913 / NTP 339.128 | % que pasa, mm |
-| 3 | Límites de consistencia | ASTM D4318 / NTP 339.129 | % |
-| 4 | Clasificación SUCS / AASHTO | ASTM D2487; AASHTO M 145 / ASTM D3282 | símbolo, IG |
-| 5 | Gravedad específica de sólidos | ASTM D854 / NTP 339.131 | adimensional |
-| 6 | Compactación Proctor | ASTM D698 / D1557; NTP 339.141 / 339.142 | g/cm³, % |
-| 7 | CBR | ASTM D1883 / NTP 339.145 | % |
-| 8 | Corte directo | ASTM D3080 / NTP 339.171 | kg/cm², grados |
-| 9 | Compresión no confinada | ASTM D2166 / NTP 339.167 | kg/cm², % |
-| 10 | Consolidación unidimensional | ASTM D2435 / NTP 339.154 | adimensional |
-| 11 | Densidad de campo (cono de arena) | ASTM D1556 / NTP 339.143 | g/cm³, % |
-| 12 | Informe PDF | — | documento A4 |
-
-La interfaz mantiene las unidades visibles, mensajes de validación contextuales y el
-estado de cada ensayo (procesado, pendiente o invalidado por cambio de datos).
-
----
-
-## 4. Arquitectura
-
-```text
-app.py                      Router delgado de Streamlit
-core/                       Motor de cálculo puro (sin Streamlit)
-  humedad.py, granulometria.py, atterberg.py, clasificacion.py,
-  gravedad_especifica.py, proctor.py, cbr.py, corte_directo.py,
-  compresion.py, consolidacion.py, densidad_campo.py
-services/
-  graficas.py               Figuras Matplotlib → PNG en memoria
-  reportes.py               Informe ReportLab en BytesIO, escapado y con hash
-ui/
-  state.py                  Estado de sesión, firmas e invalidación
-  theme.py, componentes.py  Identidad visual y componentes accesibles
-  demo.py                   Datos ficticios, solo en modo demostración
-  pages/                    Una página por ensayo
-utils/
-  validaciones.py           Conversión, rangos y límites defensivos
-  excepciones.py            Errores de negocio específicos
-tests/
-  unit/                     Cálculo y validación, valores verificables
-  integration/              PDF, gráficas, estado y AppTest de Streamlit
-scripts/benchmark.py        Banco de medición reproducible
-.github/workflows/ci.yml    Lint, seguridad, auditoría y pruebas
-```
-
-Reglas de dependencia:
-
-```text
-ui/pages  →  ui/state, services, core, utils
-services  →  core, utils
-core      →  utils
-utils     →  (biblioteca estándar y NumPy cuando corresponde)
-```
-
-`core/` no importa Streamlit ni ReportLab. Los resultados son dataclasses inmutables
-con su estado de validez y advertencias. Esto permite probar el cálculo de forma
-independiente y reutilizarlo en el informe.
-
----
-
-## 5. Integridad de la sesión
-
-- Los resultados se guardan por clave de ensayo con fecha, modo (demostración/real),
-  firma de los datos de entrada y dependencias.
-- Cambiar granulometría o límites invalida SUCS y AASHTO; cambiar cualquier ensayo
-  invalida el PDF generado.
-- Los modos demostración y real son **excluyentes**: al cambiarlos se borran
-  resultados, figuras e informe, y se incrementa la generación de widgets para no
-  arrastrar valores del modo anterior.
-- Un resultado cuya firma no coincide con los datos visibles se descarta; nunca se
-  muestra un cálculo viejo como si correspondiera a los datos actuales.
-
----
-
-## 6. Informe PDF
-
-- Se construye íntegramente en un `io.BytesIO`; **no se escribe ningún archivo en el
-  servidor** y no existe un nombre compartido tipo `Informe_Geotecnico_GeoLab.pdf`.
-- Todo texto de usuario se escapa antes de llegar a `Paragraph`, evitando inyección de
-  marcado XML y caídas del generador.
-- Incluye portada, identificador único, hash SHA-256 del contenido, versión, estado de
-  los 13 resultados (incluidos los pendientes), resultados, advertencias, figuras,
-  conclusiones automáticas descriptivas y un espacio separado para las observaciones
-  del profesional.
-- Usa DejaVuSans cuando está disponible para conservar acentos y símbolos; si no,
-  recurre a Helvetica con registro del aviso.
-- El nombre de descarga se sanea y lleva marca temporal; no depende de rutas del
-  servidor.
-
-En modo demostración el PDF se marca explícitamente como **DATOS DE DEMOSTRACIÓN** y
-no debe usarse para diseño.
-
----
-
-## 7. Seguridad
-
-Controles implementados:
-
-- Validación estricta de números finitos, rangos, longitudes, duplicados y límites de
-  filas (máximo 500) antes de calcular.
-- Excepciones específicas (`ValidacionError`, `DatosInsuficientesError`,
-  `CalculoInvalidoError`, `RecursoNoDisponibleError`) y mensajes de usuario sin trazas.
-- HTML crudo limitado a CSS y banner constantes; la única etiqueta interpolada
-  (`norma`) se escapa. No se interpola texto de usuario en `unsafe_allow_html`.
-- PDF con escape de todo el texto y generación en memoria.
-- `enableXsrfProtection` y `enableCORS` activos; telemetría de Streamlit desactivada.
-- Dependencias fijadas y auditadas; secretos y artefactos excluidos por `.gitignore`.
-- Sin envío de datos a servicios externos.
-
-Riesgos residuales y recomendaciones en [`docs/seguridad.md`](docs/seguridad.md).
-
----
-
-## 8. Pruebas y cobertura
-
-Las pruebas unitarias cubren fórmulas y condiciones de rechazo con valores calculados
-de forma independiente. Las de integración verifican el PDF real, las gráficas, el
-estado de sesión y el arranque de cada página con `streamlit.testing.v1.AppTest`.
-
-```text
-270 passed in 6.56 s
-Cobertura de ramas sobre core/: 93.26 %
-```
-
-Tabla por módulo en [`docs/pruebas.md`](docs/pruebas.md). La cobertura se mide sobre
-`core/`; no se infla contando código de interfaz.
-
----
-
-## 9. Limitaciones
-
-- No implementa autenticación ni autorización; está pensado para uso local o para una
-  red controlada. Si se publica, debe colocarse detrás de un proxy con TLS y control
-  de acceso.
-- Automatiza cálculos, no el procedimiento completo de laboratorio (calibración,
-  muestreo, tiempos de saturación, correcciones específicas de equipo).
-- SUCS no infiere OL/OH/Pt para suelos orgánicos: los marca como indeterminados.
-- En consolidación, `Cc` se obtiene de los dos últimos puntos de carga (pendiente
-  virgen simplificada) y `Cs` solo si hay al menos dos puntos de descarga válidos; no
-  se inventa `Cc/5`.
-- El CBR no se denomina “al 95 % de la MDD”; esa estimación solo se calcula por
-  interpolación explícita entre moldes con densidad registrada y dentro del intervalo
-  ensayado.
-- La compactación relativa de campo se muestra como referencia; el umbral de 95 % no
-  constituye aceptación automática.
-- La fuente Unicode depende de que DejaVuSans esté disponible en el sistema o en
-  Matplotlib; si falta, el PDF sigue siendo válido con Helvetica, pero puede perder
-  algunos caracteres.
-- El rendimiento se midió en un equipo concreto; no es una garantía para otros
-  entornos.
-
----
-
-## 10. Documentación
-
-- [`docs/formulas.md`](docs/formulas.md): fórmulas, variables, unidades, condiciones y
-  referencias normativas.
-- [`docs/arquitectura.md`](docs/arquitectura.md): capas, estado, flujo de datos y
-  decisiones de diseño.
-- [`docs/auditoria.md`](docs/auditoria.md): hallazgos, correcciones y evidencia.
-- [`docs/seguridad.md`](docs/seguridad.md): modelo de amenazas, controles, resultados
-  reales de Bandit/pip-audit y riesgos residuales.
-- [`docs/pruebas.md`](docs/pruebas.md): estrategia, resultados y cobertura.
-- [`docs/rendimiento.md`](docs/rendimiento.md): método y mediciones locales.
-- [`docs/instalacion.md`](docs/instalacion.md): instalación detallada, CI y solución de
-  problemas.
-
----
-
-## 11. Contribución
-
-1. Cree una rama desde `refactor/auditoria-v3`.
-2. Mantenga `core/` libre de Streamlit.
-3. Añada o actualice pruebas para cualquier cambio de cálculo.
-4. Ejecute `ruff check .`, `ruff format --check .`, `bandit` y `pytest`.
-5. No incluya PDFs, capturas, datos reales de clientes ni secretos.
-6. Documente el cambio de fórmula o de criterio normativo en `docs/formulas.md`.
-
-No se publica ni se empuja nada sin autorización expresa.
-
----
-
-## 12. Licencia
-
-Proyecto académico de uso educativo. Las referencias normativas pertenecen a sus
-respectivos organismos; este repositorio no reproduce sus textos completos.
+El cálculo reside en `core/`, las gráficas y reportes en `services/` y la interfaz
+en `ui/`. Consulte las [fórmulas y referencias](docs/formulas.md) y la
+[arquitectura](docs/arquitectura.md) para más detalle.

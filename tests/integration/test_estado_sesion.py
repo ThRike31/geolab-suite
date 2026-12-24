@@ -39,13 +39,20 @@ def test_inicializar_estado_crea_claves_base() -> None:
 
 
 def test_guardar_resultado_registra_procedencia_y_figura() -> None:
-    state.guardar_resultado("humedad", {"valor": 12.3}, figura=b"png", firma="abc")
+    st.session_state.muestra = "M-01"
+    entradas = [["Masa (g)"], [110.0]]
+    state.guardar_resultado(
+        "humedad", {"valor": 12.3}, figura=b"png", firma="abc", entradas=entradas
+    )
+    entradas[1][0] = 999.0
     assert st.session_state.resultados["humedad"] == {"valor": 12.3}
     assert st.session_state.graficas["humedad"] == b"png"
     meta = st.session_state.meta_resultados["humedad"]
     assert meta["firma"] == "abc"
     assert meta["modo_demo"] is False
     assert meta["fecha"]
+    assert meta["muestra"] == "M-01"
+    assert meta["entradas"][1] == [110.0]
 
 
 def test_guardar_resultado_sin_figura_elimina_la_anterior() -> None:
@@ -108,6 +115,18 @@ def test_firma_distinta_invalida_resultado() -> None:
     state.guardar_resultado("humedad", 1, firma="firma-vieja")
     assert state.resultado_vigente("humedad", "firma-nueva") is None
     assert "humedad" not in st.session_state.resultados
+
+
+def test_firma_obsoleta_limpia_tambien_dependencias_y_pdf() -> None:
+    state.guardar_resultado("granulometria", 1, firma="anterior")
+    state.guardar_resultado("sucs", 2, figura=b"png")
+    state.guardar_resultado("aashto", 3)
+    st.session_state.informe_bytes = b"pdf"
+    assert state.resultado_vigente("granulometria", "actual") is None
+    assert not st.session_state.resultados
+    assert not st.session_state.graficas
+    assert not st.session_state.meta_resultados
+    assert st.session_state.informe_bytes is None
 
 
 def test_firma_igual_mantiene_resultado() -> None:
